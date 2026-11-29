@@ -1,6 +1,6 @@
 #!/bin/sh
-# Instalador do `pje` para WSL, Linux e macOS: o CLI que baixa os autos do PJe e
-# a skill que ensina o Claude Code a usa-lo.
+# Instalador do `pje` para WSL, Linux e macOS: o CLI do PJe (autos, filas,
+# etiquetas) e a skill que ensina o Claude Code e o Codex a usa-lo.
 #
 # UMA LINHA (sem sudo):
 #
@@ -14,7 +14,10 @@
 #      ~/.local/share/tecjustica-pje/node, conferido pelo SHASUMS256 oficial.
 #   2. o codigo (tarball do repositorio publico) em ~/.local/share/tecjustica-pje/app
 #   3. o comando `pje` em ~/.local/bin
-#   4. a skill em ~/.claude/skills/pje-autos
+#   4. a skill em ~/.claude/skills/pje-autos (Claude Code) e em
+#      ~/.agents/skills/pje-autos (Codex). O Codex 0.155 le ~/.codex/skills E
+#      ~/.agents/skills (medido pelo `codex debug prompt-input`): UM lugar so, para
+#      a skill nao aparecer duas vezes; o .agents e o da documentacao atual dele.
 #
 # O que ele NAO faz, e so AVISA, porque exige sudo: instalar o Poppler (o
 # Claude Code precisa do `pdftoppm` para ler PDF com mais de 10 paginas) e, no
@@ -39,6 +42,7 @@ APP="$BASE/app"
 NODEDIR="$BASE/node"
 BIN="$HOME/.local/bin"
 SKILL="$HOME/.claude/skills/pje-autos"
+SKILLCODEX="$HOME/.agents/skills/pje-autos"
 TMP="$(mktemp -d 2>/dev/null || echo "/tmp/pje-instalar-$$")"
 mkdir -p "$TMP"
 trap 'rm -rf "$TMP"' EXIT
@@ -70,7 +74,7 @@ node_serve() {
   "$1" -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=4)?0:1)' 2>/dev/null
 }
 
-printf 'Instalador do pje -- autos do PJe para o Claude Code\n'
+printf 'Instalador do pje -- o PJe para o Claude Code e o Codex\n'
 mkdir -p "$BASE"
 
 # --- 1. Node ---------------------------------------------------------------
@@ -140,12 +144,14 @@ chmod +x "$BIN/pje"
 feito "pje em $BIN/pje"
 
 # --- 4. Skill --------------------------------------------------------------
-passo "Skill do Claude Code"
+passo "Skill do Claude Code e do Codex"
 [ -f "$APP/cli/skill/pje-autos/SKILL.md" ] || falhar "a skill nao veio no pacote"
-rm -rf "$SKILL"
-mkdir -p "$(dirname "$SKILL")"
-cp -R "$APP/cli/skill/pje-autos" "$SKILL"
-feito "skill pje-autos em $SKILL"
+for ALVO in "$SKILL" "$SKILLCODEX"; do
+  rm -rf "$ALVO"
+  mkdir -p "$(dirname "$ALVO")"
+  cp -R "$APP/cli/skill/pje-autos" "$ALVO"
+  feito "skill pje-autos em $ALVO"
+done
 
 # --- 5. PATH ---------------------------------------------------------------
 passo "PATH"
@@ -181,6 +187,11 @@ if [ "$(uname -s)" = "Linux" ]; then
   if [ -z "$ACHOU" ]; then
     PENDENTE=1
     passo "Falta um Chrome do Linux (o pje login abre a janela de login nele)"
+    if [ -n "${WSL_DISTRO_NAME:-}" ]; then
+      aviso "No WSL ha um atalho: faca o login no WINDOWS (pje login no PowerShell)."
+      aviso "O pje daqui usa a sessao mais recente dos dois lados, sozinho."
+      aviso "Ou instale o Chrome do Linux:"
+    fi
     aviso "wget https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb"
     aviso "sudo apt install -y ./google-chrome-stable_current_amd64.deb"
   fi
@@ -190,8 +201,10 @@ cat <<EOF
 
 Pronto.
 
-No Claude Code, e so pedir, por exemplo:
+No Claude Code ou no Codex, e so pedir, por exemplo:
   baixe os autos do processo 0000000-00.0000.0.00.0000 e me faca um relatorio
+  quais processos da fila X estao sem etiqueta?
+No Codex, aprove o pje fora do sandbox: ele precisa de rede.
 
 Na primeira vez ele pergunta o endereco do seu PJe e abre a janela de login.
 
@@ -201,5 +214,5 @@ Sem o Claude Code:
   pje ajuda
 
 Atualizar: rode a mesma linha da instalacao de novo.
-Desinstalar: pje logout ; rm -rf "$BASE" "$BIN/pje" "$SKILL"
+Desinstalar: pje logout ; rm -rf "$BASE" "$BIN/pje" "$SKILL" "$SKILLCODEX"
 EOF

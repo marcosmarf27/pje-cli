@@ -1,13 +1,16 @@
 ---
 name: pje-autos
-description: Baixa os autos de processos do PJe pelo comando `pje` (login do próprio usuário, numa janela do Chrome) e analisa as peças — relatório, resumo, linha do tempo, pedidos e defesa, decisões, situação atual, o que falta. Use SEMPRE que o usuário mandar um número de processo no formato CNJ (NNNNNNN-DD.AAAA.J.TR.OOOO) ou uma planilha/lista de processos, pedir para "baixar os autos", "ler", "analisar" ou "resumir o processo", "fazer um relatório do processo", perguntar "o que aconteceu nesse processo", ou falar em "pje login" ou em sessão do PJe expirada. NÃO use para peticionar, assinar, movimentar ou etiquetar no PJe (o comando só lê), nem para o PJe KZ (endereço com `pjekz`, como o do TRT2), que ele não suporta.
+description: Usa o comando `pje` (login do próprio usuário no PJe, numa janela do Chrome) para BAIXAR e ANALISAR os autos de processos e para trabalhar o PAINEL do PJe — listar filas, etiquetas e processos com filtros, ver a pauta de audiências, e PÔR ou RETIRAR etiqueta (com prévia e o OK do usuário). Use SEMPRE que o usuário mandar um número de processo CNJ (NNNNNNN-DD.AAAA.J.TR.OOOO) ou uma planilha/lista de processos; pedir para baixar, ler, analisar, resumir ou fazer relatório de processo; perguntar o que há numa fila ou etiqueta do PJe; pedir para etiquetar ou desetiquetar; ou falar em "pje login" ou sessão do PJe expirada. NÃO use para peticionar, assinar, movimentar processo ou criar etiqueta nova, nem para o PJe KZ (endereço com `pjekz`, como o do TRT2).
 ---
 
-# Autos do PJe com o comando `pje`
+# O PJe pelo comando `pje`
 
 O `pje` entra no PJe com o login do próprio usuário — uma janela do Chrome em
-que ele entra como sempre — e baixa as peças de cada processo para uma pasta.
-Ele **só lê**, e fala só com o PJe: nada passa por servidor de terceiros.
+que ele entra como sempre — e faz três coisas: **baixa** as peças de cada
+processo para uma pasta, **lista** o painel (filas, etiquetas, processos, pauta)
+e **põe ou retira etiqueta**, sempre com prévia. Ele fala só com o PJe: nada
+passa por servidor de terceiros. Serve ao Claude Code e ao Codex, no Windows e no
+WSL.
 
 ## 1. Chamar o comando
 
@@ -16,8 +19,8 @@ ainda não foi atualizado.
 
 | Onde | Comando |
 |---|---|
-| Windows, ferramenta Bash (Git Bash) | `"$LOCALAPPDATA/tecjustica-pje/bin/pje"` |
-| Windows, ferramenta PowerShell | `& "$env:LOCALAPPDATA\tecjustica-pje\bin\pje.cmd"` |
+| Windows, Bash (Git Bash — o do Claude Code) | `"$LOCALAPPDATA/tecjustica-pje/bin/pje"` |
+| Windows, PowerShell (o do Codex e do Claude Code) | `& "$env:LOCALAPPDATA\tecjustica-pje\bin\pje.cmd"` |
 | WSL, Linux, macOS (este não testado) | `~/.local/bin/pje` |
 
 Daqui em diante, `pje` quer dizer esse caminho.
@@ -28,15 +31,44 @@ ofereça a instalação — e só rode com o OK dele:
 - Windows (PowerShell): `irm https://raw.githubusercontent.com/marcosmarf27/pje-cli/main/instalar.ps1 | iex`
 - WSL, Linux, macOS: `curl -fsSL https://raw.githubusercontent.com/marcosmarf27/pje-cli/main/instalar.sh | sh`
 
-## 2. A sessão
+**Para ler o resultado, prefira `--json`**: o stdout traz só JSON (em ASCII, os
+acentos como `\u00e9` — imune à página de código do terminal), com `ok: true` ou
+`{ok: false, erro, motivo}`. `pje comandos --json` descreve todos os comandos.
+
+| Saída | Significado | O que fazer |
+|---|---|---|
+| 0 | tudo certo | seguir |
+| 1 | erro de uso (nome que não existe, opção errada) | ler a mensagem: ela traz as opções |
+| 2 | sessão: não há login, ou expirou | login (seção 3) |
+| 3 | concluído, com parte de fora | relatar por processo |
+| 4 | **sem rede**: a conexão não chegou ao PJe | seção 2 (sandbox) ou internet |
+
+## 2. Se você é o Codex: o sandbox
+
+Medido no Codex 0.155, sandbox padrão (`workspace-write`), no Windows e no WSL:
+**a rede é barrada** (no Windows, `connect EACCES`; no WSL, o DNS falha com
+`EAI_AGAIN`) e **só a pasta do projeto aceita gravação** (`EPERM`/`EROFS` em
+`~/autos-pje` e na pasta do `pje`). O `pje` precisa das duas coisas.
+
+- O `pje` diz isso com todas as letras: saída **4** e "a conexão foi BARRADA
+  nesta máquina". **Não é sessão expirada** — não mande o usuário logar de novo.
+- Rode os comandos do `pje` **pedindo permissão para sair do sandbox** (com
+  acesso à rede). Se a aprovação não for possível, peça ao usuário para rodar o
+  comando num terminal comum e colar a saída.
+- Para baixar sem sair do sandbox de gravação, use uma pasta **dentro do
+  projeto**: `pje baixar <CNJ> --destino ./autos-pje` (a rede continua precisando
+  de permissão).
+- No Claude Code, o mesmo vale se o sandbox dele estiver ligado.
+
+## 3. A sessão
 
 ```
-pje status
+pje status --json
 ```
 
-- `estado ....... VIVA` → vá ao passo 3.
-- `base ......... (não definida` → **primeira vez**: pergunte o endereço do PJe.
-- `expirada` ou `nenhuma sessão` → login.
+- `sessao.estado`: `viva` → siga. `expirada` ou `nenhuma` → login. `sem-rede` →
+  seção 2, **nunca** login.
+- `base` nulo → **primeira vez**: pergunte o endereço do PJe.
 
 ### Primeira vez: o endereço do PJe
 
@@ -48,16 +80,20 @@ navegador até o primeiro pedaço depois do domínio."* Exemplos:
 **Não deduza pelo número do processo**: o mesmo tribunal tem endereços
 diferentes por grau, e alguns têm mais de uma instalação.
 
-### Login — sempre pela janela, em segundo plano
+### Login — pela janela, sem segurar o terminal
 
-Bash, com `run_in_background: true` (no WSL, Linux ou macOS, troque o caminho
-por `~/.local/bin/pje`):
+O comando abre o Chrome, espera o usuário logar (até 10 minutos) e termina
+sozinho. Ele precisa de rede e grava a sessão: no Codex, fora do sandbox.
+
+Claude Code, ferramenta Bash, com `run_in_background: true` (no WSL, Linux ou
+macOS, troque o caminho por `~/.local/bin/pje`):
 
 ```bash
 mkdir -p ~/autos-pje && "$LOCALAPPDATA/tecjustica-pje/bin/pje" login <ENDERECO> > ~/autos-pje/login.log 2>&1; echo "SAIDA=$?" >> ~/autos-pje/login.log
 ```
 
-PowerShell, com `run_in_background: true`:
+PowerShell (Claude Code com `run_in_background: true`; Codex, com permissão fora
+do sandbox e prazo de 10 minutos):
 
 ```powershell
 New-Item -ItemType Directory -Force "$env:USERPROFILE\autos-pje" | Out-Null; & "$env:LOCALAPPDATA\tecjustica-pje\bin\pje.cmd" login <ENDERECO> *> "$env:USERPROFILE\autos-pje\login.log"; "SAIDA=$LASTEXITCODE" | Add-Content "$env:USERPROFILE\autos-pje\login.log"
@@ -68,9 +104,7 @@ New-Item -ItemType Directory -Force "$env:USERPROFILE\autos-pje" | Out-Null; & "
 Diga ao usuário **só isto**: *"Abri o PJe numa janela do Chrome. Faça o login
 lá, do jeito de sempre, que eu sigo sozinho."*
 
-- O comando espera até 10 minutos e termina sozinho quando o login fecha.
-  Espere a notificação da tarefa; não fique consultando com `sleep`.
-- `SAIDA=0` → confira com `pje status` (VIVA) e siga.
+- `SAIDA=0` → confira com `pje status` (viva) e siga.
 - `SAIDA=2` → a janela foi fechada ou passou o tempo. Ofereça de novo.
 - Se o log disser que **a tela de login voltou**: o PJe está aberto e logado
   noutro navegador, e ele não aceita duas sessões. Peça para fechar lá e logar
@@ -80,23 +114,32 @@ lá, do jeito de sempre, que eu sigo sozinho."*
   "o navegador não abriu a porta de depuração", coisa de política da
   máquina), a alternativa é ele mesmo rodar `pje login --sessao-atual` no
   terminal e seguir as instruções que aparecem.
-- No WSL, o login precisa de um Chrome do Linux. O Chrome do Windows não serve.
 
-## 3. Baixar
+### No WSL
+
+O `pje` do WSL usa **a sessão mais recente** entre a dele e a do Windows (a do
+Windows é só lida). Então, se o WSL não tem Chrome do Linux, o caminho mais curto
+é o usuário fazer o login **no Windows** (`pje login` no PowerShell) — o WSL
+passa a valer sozinho. `pje status` diz de onde veio a sessão.
+
+## 4. Baixar os autos
 
 ```
 pje baixar <CNJ> [<CNJ> ...]
 pje baixar --lista "<arquivo>"
+pje processos --fila "<fila>" --cnjs | pje baixar --lista -
 ```
 
 - `--lista` aceita **planilha** (.xlsx, .ods, .xls), da qual os números saem de
-  qualquer coluna, com o dígito verificador conferido, ou **texto** (.txt,
-  .csv), com um número por linha. Repasse ao usuário o que o comando disser
-  sobre números com dígito errado.
+  qualquer coluna, com o dígito verificador conferido, **texto** (.txt, .csv),
+  com um número por linha, ou `-` (a entrada padrão, para encadear). Repasse ao
+  usuário o que o comando disser sobre números com dígito errado.
 - Destino: `~/autos-pje/processo-<CNJ>/` (no Windows,
-  `%USERPROFILE%\autos-pje\...`). Só use `--destino` se o usuário pedir.
-- Um a três processos: pode rodar em primeiro plano (timeout de 10 min). Mais
-  que isso: em segundo plano, com log, e relate no fim.
+  `%USERPROFILE%\autos-pje\...`). Só use `--destino` se o usuário pedir — ou no
+  Codex (seção 2).
+- Um a três processos: pode rodar em primeiro plano (prazo de 10 min). Mais que
+  isso: em segundo plano, com log, e relate no fim. `--json` dá, por processo, a
+  pasta e o que ficou de fora.
 - Rodar de novo no mesmo processo busca **só o que apareceu depois**.
   `pje atualizar` faz isso para todos os processos do destino.
 - O comando fala com **um PJe por vez**, o do login. Pelo `J.TR` do número
@@ -104,14 +147,7 @@ pje baixar --lista "<arquivo>"
   para ele é preciso `pje login <outro endereço>`.
 - Não aumente `--concorrencia`.
 
-| Saída | Significado | O que fazer |
-|---|---|---|
-| 0 | tudo baixado | seguir |
-| 3 | concluído, com peças de fora | relatar (seção 6) |
-| 2 | a sessão caiu no meio | login e **repetir o mesmo comando** (o que já veio não é baixado de novo) |
-| 1 | erro de uso | ler a mensagem |
-
-## 4. O que vem na pasta
+## 5. O que vem na pasta
 
 ```
 processo-<CNJ>/
@@ -133,7 +169,7 @@ processo-<CNJ>/
 - O pacote traz as **peças**, não as movimentações. O estado atual se lê nas
   últimas peças juntadas.
 
-## 5. Analisar
+## 6. Analisar
 
 1. **Leia o `indice.txt` inteiro primeiro.** Ele já responde classe, órgão,
    partes, advogados, se há segredo de justiça, a cronologia das juntadas e o
@@ -142,16 +178,15 @@ processo-<CNJ>/
    inicial, contestação ou defesa, réplica, decisões (tutela, saneamento),
    sentença, recursos e acórdão, e as últimas peças juntadas. Em processo
    grande, não leia tudo por padrão.
-3. **Leia** com a ferramenta Read:
-   - `.txt`: normalmente.
-   - `.pdf` com **até 10 páginas**: sem `pages`. O PDF vai inteiro, e a peça
-     digitalizada é lida pela imagem.
-   - `.pdf` com **mais de 10 páginas**: com `pages`, em faixas de até 20
-     (`"1-20"`, `"21-40"`). O número de páginas está no índice.
-   - Isso exige o `pdftoppm` (Poppler) no PATH do Claude Code. Se o Read
-     recusar ("pdftoppm is not installed"), **renderize as páginas em imagem e
-     leia as imagens**. Esse caminho não depende do PATH. No Windows, use o
-     Poppler que o instalador deixa na pasta do `pje`:
+3. **Leia.** O `.txt` se lê normalmente. O `.pdf`:
+   - **Claude Code**, ferramenta Read: até **10 páginas**, sem `pages` (o PDF
+     vai inteiro, e a peça digitalizada é lida pela imagem); com **mais de 10**,
+     com `pages`, em faixas de até 20 (`"1-20"`, `"21-40"`). O número de páginas
+     está no índice. Isso exige o `pdftoppm` (Poppler) no PATH do Claude Code.
+   - Se o Read recusar ("pdftoppm is not installed"), ou se você é o **Codex**
+     (caminho não testado no Codex): **renderize as páginas em imagem e leia as
+     imagens**. No Windows, use o Poppler que o instalador deixa na pasta do
+     `pje`:
 
      ```bash
      P=$(ls "$(cygpath "$LOCALAPPDATA")"/tecjustica-pje/poppler/*/Library/bin/pdftoppm.exe | head -1)
@@ -160,9 +195,9 @@ processo-<CNJ>/
      ```
 
      As imagens saem como `paginas/<NNN>-11.png`, `<NNN>-12.png`… (com zeros
-     à esquerda se o PDF tiver 100 páginas ou mais). Leia cada uma com o Read.
-     No WSL ou Linux, é o próprio `pdftoppm`. A pasta `paginas/` não é tocada
-     pelo `pje`.
+     à esquerda se o PDF tiver 100 páginas ou mais). No WSL ou Linux, é o próprio
+     `pdftoppm`. Em PDF com camada de texto, o `pdftotext -layout` (mesma pasta)
+     dá o texto direto. A pasta `paginas/` não é tocada pelo `pje`.
    - Para resolver de vez:
      - reabra o Claude Code, porque o PATH novo só vale para programas abertos
        depois da instalação;
@@ -189,7 +224,7 @@ Roteiro de relatório, quando o pedido for genérico:
 - **Pontos de atenção**: prazos em curso, intimações pendentes, peças que não
   vieram.
 
-## 6. O que ficou de fora — e por quê
+### O que ficou de fora — e por quê
 
 | Motivo no log ou no índice | O que é | O que fazer |
 |---|---|---|
@@ -202,10 +237,57 @@ Roteiro de relatório, quando o pedido for genérico:
 
 Relate **por processo** o que faltou e o motivo, nunca só "concluído com falhas".
 
-## 7. Regras
+## 7. O painel: filas, etiquetas, processos, pauta (só leem)
+
+```
+pje filas [--busca <texto>]
+pje etiquetas [--busca <texto>] [--fila "<fila>"]
+pje processos --fila "<fila>"   [recortes]   [--json | --cnjs | --csv <arquivo>]
+pje processos --etiqueta "<etiqueta>"   [recortes]
+pje processo <CNJ>                       ficha curta: fila e etiquetas
+pje pauta --de DD/MM/AAAA --ate DD/MM/AAAA
+```
+
+O nome de fila e de etiqueta é casado com o do PJe **sem acento e sem caixa**;
+se houver mais de um parecido, o comando recusa e lista as opções (saída 1) —
+mostre-as ao usuário ou use o id. Os recortes e exemplos estão em
+[painel.md](painel.md). Sigiloso é **marcado** (`sigiloso: true`, letra S), não
+escondido.
+
+## 8. Etiquetar: prévia → OK do usuário → aplicar
+
+`pje etiquetar`, `pje desetiquetar` e `pje desfazer` **só leem**: conferem cada
+processo no PJe e devolvem um **plano** com um id. **Só `pje aplicar <id>` grava
+no PJe.**
+
+1. Rode a prévia:
+   `pje etiquetar "<etiqueta>" <CNJ>... --json` (ou `--fila`/`--etiqueta` com os
+   recortes, ou `--lista`). Para retirar, `pje desetiquetar`.
+2. **Mostre ao usuário** o que a prévia disse: a etiqueta (o nome exato que o PJe
+   tem), quantos vão receber ou perder, quais já têm, quais não foram achados.
+3. **Espere o OK dele para AQUELE plano.** O pedido inicial ("etiqueta esses")
+   não é o OK: a prévia pode mostrar algo que ele não esperava.
+4. Com o OK: `pje aplicar <id> --json`. Ele grava um por vez e confere cada um
+   relendo o PJe. O plano vale 1 hora e se aplica uma vez.
+5. Relate o resultado por processo. **NÃO CONFIRMOU** = o PJe pode ter gravado:
+   confira com `pje processo <CNJ>` antes de repetir qualquer coisa.
+
+Regras:
+
+- **Nunca** rode `pje aplicar` sem o OK explícito do usuário para aquele plano.
+- **Nunca** use `--incluir-de-outros` sem o usuário pedir: sem ele, a etiqueta
+  posta por colega e a automática (Filtros do PJe) não são tiradas.
+- O `pje` **não cria etiqueta**: nome que não existe no cadastro é recusado. Para
+  uma etiqueta nova, o usuário a cria no PJe.
+- Pôr tem desfazer: `pje desfazer <operação>` (outra prévia, outro aplicar) tira
+  só o que aquela operação pôs e que ainda está no nome dele. **Retirar não tem
+  desfazer.** `pje registro` mostra o que este computador já fez.
+
+## 9. Regras
 
 - **Nunca** abra, mostre ou copie o `sessao.json` nem o cookie. Ele é uma
   credencial ao portador: quem o tiver entra no PJe como o usuário.
-- O `pje` não peticiona, não assina e não movimenta. Para isso, o PJe.
+- O `pje` não peticiona, não assina, não movimenta processo e não cria etiqueta.
+  Para isso, o PJe.
 - PJe KZ (endereço com `pjekz`): não suportado. Diga isso.
 - `pje logout` apaga a sessão e o perfil do Chrome usado pelo `pje`.

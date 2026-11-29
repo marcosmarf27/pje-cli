@@ -1,9 +1,11 @@
 #!/usr/bin/env node
-// pje — baixa autos do PJe em lote, uma pasta por processo.
+// pje — o PJe pelo terminal: baixa os autos, lista filas, etiquetas e processos,
+// e põe ou retira etiqueta (com prévia).
 //
 //   pje login                        uma vez: abre o Chrome, você loga
 //   pje baixar <cnj> [<cnj>...]      baixa; se já estiver em disco, só atualiza
-//   pje atualizar                    revisita tudo que já está no destino
+//   pje filas | etiquetas | processos  o painel do PJe, com filtros
+//   pje etiquetar "<etiqueta>" ...   PRÉVIA; grava no PJe só com `pje aplicar`
 //   pje status                       a sessão está viva? o que já baixei?
 //
 // Zero dependências npm. Node 22+ (usa `fetch` e o `WebSocket` global).
@@ -23,79 +25,108 @@ import { processosNoDestino } from "./cache.mjs";
 import { lerConfig, gravarConfig, CAMINHOS, DESTINO_PADRAO, apagarSessaoSalva, apagarPerfil } from "./config.mjs";
 import { resolverSessao, salvar, descrever, juntarCookies, tentarDaAreaDeTransferencia } from "./sessao.mjs";
 import { abrirChrome, Cdp, colherCookies, estadoDoSso } from "./chrome.mjs";
-import { ehPlanilha, cnjsDaPlanilha } from "./planilha.mjs";
+import { lerArgs, lerListaCnj, problemaDasOpcoes } from "./entrada.mjs";
+import { abrirConexao, sessaoEfetiva, estadoDaSessao, fraseSemRede, fraseSemPermissaoDeGravar } from "./conexao.mjs";
+import { ehWsl } from "./wsl.mjs";
+import { jsonAscii } from "./saida.mjs";
+import {
+  SAIDA,
+  cmdFilas,
+  cmdEtiquetas,
+  cmdProcessos,
+  cmdProcesso,
+  cmdPauta,
+  cmdEtiquetar,
+  cmdDesetiquetar,
+  cmdDesfazer,
+  cmdAplicar,
+  cmdRegistro,
+} from "./comandos-painel.mjs";
 
-const RE_CNJ = /\b\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4}\b/;
 const sono = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// Códigos de saída, para quem encadeia comandos:
-//   0 tudo certo · 1 erro de uso · 2 sessão · 3 concluído COM falhas
-const SAIDA = { OK: 0, USO: 1, SESSAO: 2, PARCIAL: 3 };
-
-// ---------------------------------------------------------------------------
-// Argumentos
-// ---------------------------------------------------------------------------
-
-// Flags SEM valor precisam ser DECLARADAS. Sem isto, `--sondar 0205435-...`
-// consome o CNJ como se fosse o valor da flag, e o programa termina dizendo
-// "nenhum processo informado" com o processo ali na linha de comando. Já
-// aconteceu nesta rodada.
-const FLAGS = new Set([
-  "forcar", "zip", "json", "sessao-atual", "clipboard", "ajuda", "help", "h", "versao", "headless",
-]);
-
-function lerArgs(argv) {
-  const a = { _: [] };
-  for (let i = 0; i < argv.length; i++) {
-    const t = argv[i];
-    if (t.startsWith("--")) {
-      const nome = t.slice(2);
-      if (FLAGS.has(nome)) {
-        a[nome] = true;
-        continue;
-      }
-      const prox = argv[i + 1];
-      if (prox === undefined || prox.startsWith("--")) a[nome] = true;
-      else {
-        a[nome] = prox;
-        i++;
-      }
-    } else a._.push(t);
-  }
-  return a;
-}
+// Códigos de saída, para quem encadeia comandos (e para o agente que lê):
+//   0 tudo certo · 1 erro de uso · 2 sessão · 3 concluído COM falhas · 4 sem rede
+// (`SAIDA` mora em comandos-painel.mjs; o `login` continua com 0/1/2 — o app
+// desktop lê esses três.)
 
 const AJUDA = `
-pje — baixa autos do PJe em lote, uma pasta por processo.
+pje — o PJe pelo terminal: baixa os autos, lista filas, etiquetas e processos,
+e põe ou retira etiqueta.
 
-COMANDOS
+SESSÃO
   pje login [url]         Abre o PJe numa janela do Chrome. Você faz o login
                           nela e as credenciais ficam guardadas. Na primeira
                           vez informe a url, ex.:
                             pje login https://pje.tjce.jus.br/pje1grau
                           Depois, basta  pje login  quando a sessão expirar.
+  pje status              A sessão está viva? O que já foi baixado?
+  pje logout              Apaga a sessão salva e o perfil do navegador.
+
+AUTOS
   pje baixar <cnj>...     Baixa os processos. Rodar de novo no mesmo processo
                           busca SÓ o que apareceu depois.
   pje atualizar           O mesmo, para tudo que já está no destino (sem CNJ).
   pje sondar <cnj>...     Não baixa: mede quantas peças dá para pegar.
-  pje status              A sessão está viva? O que já foi baixado?
-  pje logout              Apaga a sessão salva e o perfil do navegador.
+  pje processo <cnj>      A ficha curta: classe, órgão, fila e etiquetas.
 
-OPÇÕES
-  --lista <arquivo>       Um CNJ por linha (# vira comentário), ou uma planilha
-                          (.xlsx, .ods, .xls): os números saem de qualquer
-                          coluna, com o dígito verificador conferido.
-  --destino <pasta>       Onde gravar. Padrão: ${DESTINO_PADRAO}
+PAINEL (só leem)
+  pje filas               As filas do seu perfil, com quantos processos.
+                            --busca <texto>   --etiqueta <nome>  (só as com ela)
+  pje etiquetas           O cadastro de etiquetas da unidade (id e nome).
+                            --busca <texto>   --fila <nome>  (as da fila, contadas)
+  pje processos           Os processos de uma fila ou de uma etiqueta:
+                            --fila <nome>  ou  --etiqueta <nome ou id>
+                          Recortes (repita a opção para várias etiquetas):
+                            --com <etq>       tem TODAS estas
+                            --qualquer <etq>  tem ao menos uma destas
+                            --sem <etq>       não tem nenhuma destas
+                            --sem-etiqueta    sem etiqueta nenhuma (com --fila)
+                            --busca <texto>   número, classe, assunto, etiqueta…
+                            --classe <txt> --assunto <txt> --prioridade
+                            --sigiloso | --nao-sigiloso   --parado-ha <dias>
+                            --ordem chegada|movimento|cnj   --limite <n>
+  pje pauta --de DD/MM/AAAA [--ate DD/MM/AAAA]
+                          As audiências marcadas do seu órgão julgador.
+
+ETIQUETAR (prévia primeiro; só  pje aplicar  grava no PJe)
+  pje etiquetar "<etiqueta>" <cnj>...  |  --lista <arq>  |  --fila/--etiqueta + recortes
+                          Confere cada processo e grava um PLANO com um id.
+  pje desetiquetar "<etiqueta>" ...    O mesmo, para retirar. A de colega e a
+                          automática ficam, salvo  --incluir-de-outros .
+  pje aplicar <plano>     GRAVA no PJe o que a prévia mostrou (uma vez, até
+                          1 hora depois), um processo por vez, conferindo.
+  pje desfazer <operação> Prévia para tirar o que uma operação PÔS (só o que
+                          ainda está em seu nome). Retirar não tem desfazer.
+  pje registro            O que este computador já fez nas etiquetas.
+  O nome da etiqueta é casado com o cadastro (sem acento, sem caixa). Nunca se
+  cria etiqueta nova: nome que não existe é recusado, com as parecidas.
+
+OPÇÕES GERAIS
+  --lista <arquivo|->     Um CNJ por linha (# vira comentário), uma planilha
+                          (.xlsx, .ods, .xls: os números saem de qualquer
+                          coluna, com o dígito verificador conferido) ou  -  ,
+                          a entrada padrão:  pje processos ... --cnjs | pje baixar --lista -
+  --json                  Só JSON no stdout (em ASCII), para agente e script.
+                          O que é para gente vai ao stderr.
+  --cnjs                  Só os números, um por linha (processos).
+  --csv [arquivo]         Planilha (processos, pauta), para o Excel.
+  --destino <pasta>       Onde gravar os autos. Padrão: ${DESTINO_PADRAO}
   --zip                   Gera também o .zip, idêntico ao do painel.
   --forcar                Ignora o que já está em disco e rebaixa tudo.
-  --concorrencia <n>      Peças buscadas em paralelo (padrão 3, teto 8). O PJe
-                          reclamando (429, 503), o portão de rede reduz sozinho.
-  --json                  Resumo em JSON, para script.
-  --limite <n>            Só no sondar: quantas peças testar (padrão 12).
+  --concorrencia <n>      Peças buscadas em paralelo (padrão 3, teto 8).
+  --limite <n>            No sondar: quantas peças testar (padrão 12).
+
+SAÍDA
+  0 tudo certo · 1 erro de uso · 2 sessão (rode pje login) · 3 concluído com
+  falhas · 4 sem rede (num agente com sandbox: rode com acesso à rede).
+  pje comandos --json     Esta ajuda em JSON, para agentes.
 
 LOGIN
   Use  pje login . Se a tela de login ficar voltando depois de você entrar,
   feche o PJe aberto em outro navegador e logue de novo na janela.
+  No WSL: faça o login no Windows (pje login no PowerShell), ou num Chrome do
+  Linux. O pje do WSL usa a sessão mais recente dos dois lados.
 
   Alternativa, só se o CLI não conseguir abrir o Chrome (política corporativa
   que bloqueia a depuração remota, ou máquina sem Chrome):
@@ -107,71 +138,50 @@ A sessão é uma CREDENCIAL AO PORTADOR: quem a tiver entra no PJe como você.
 Ela fica em ${CAMINHOS.base}, fora do repositório. \`pje logout\` apaga.
 `;
 
-// ---------------------------------------------------------------------------
-// Entrada de processos
-// ---------------------------------------------------------------------------
-
-function lerListaCnj(args) {
-  const brutos = [];
-  const cnjs = [];
-  // `processos` continua aceito: era o nome da flag antes dos subcomandos.
-  for (const arq of [args.lista, args.processos]) {
-    if (typeof arq !== "string") continue;
-    if (!ehPlanilha(arq)) {
-      brutos.push(...fs.readFileSync(arq, "utf8").split(/\r?\n/));
-      continue;
-    }
-    // Planilha: o texto inteiro é varrido atrás do padrão CNJ, com o dígito
-    // verificador conferido (ver planilha.mjs). O que casou o padrão mas não o
-    // DV é DITO, nunca descartado em silêncio — a mesma regra das linhas abaixo.
-    const r = cnjsDaPlanilha(fs.readFileSync(arq), arq);
-    for (const c of r.cnjs) if (!cnjs.includes(c)) cnjs.push(c);
-    console.log("Planilha " + path.basename(arq) + ": " + r.cnjs.length + " número(s) de processo.");
-    if (r.invalidos.length) {
-      console.log("Dígito verificador não confere (ficaram de fora):");
-      for (const c of r.invalidos) console.log("  " + c);
-    }
-    console.log("");
-  }
-  brutos.push(...args._);
-
-  const invalidas = [];
-  for (const linha of brutos) {
-    const t = String(linha).trim();
-    if (!t || t.startsWith("#")) continue;
-    const m = t.match(RE_CNJ);
-    if (m) {
-      if (!cnjs.includes(m[0])) cnjs.push(m[0]);
-    } else invalidas.push(t);
-  }
-  // Linha que não é CNJ nunca é ignorada em silêncio: um dígito a menos por erro
-  // de digitação viraria "processo não baixado" sem ninguém saber por quê.
-  if (invalidas.length) {
-    console.log("Ignorado (não é um CNJ no formato NNNNNNN-DD.AAAA.J.TR.OOOO):");
-    for (const l of invalidas) console.log("  " + l);
-    console.log("");
-  }
-  return cnjs;
-}
+// A mesma ajuda, para agente: o que cada comando faz, se escreve no PJe e as
+// saídas. Um agente que não tem a skill aprende o CLI daqui.
+const COMANDOS = {
+  versao: 2,
+  saidas: { 0: "ok", 1: "erro de uso", 2: "sessão: rode pje login", 3: "concluído com falhas", 4: "sem rede (sandbox?)" },
+  json: "Com --json o stdout leva só JSON em ASCII ({ok:true,...} ou {ok:false, erro, motivo}); o resto vai ao stderr.",
+  comandos: [
+    { nome: "login", escreve: "sessão local", uso: "pje login [url]", nota: "abre uma janela do Chrome; a pessoa faz o login. Em segundo plano; espera até 10 min." },
+    { nome: "status", escreve: false, uso: "pje status [--json]" },
+    { nome: "logout", escreve: "apaga a sessão local", uso: "pje logout" },
+    { nome: "baixar", escreve: "disco (destino)", uso: "pje baixar <cnj>... | --lista <arq|-> [--destino <pasta>] [--json]" },
+    { nome: "atualizar", escreve: "disco (destino)", uso: "pje atualizar [--destino <pasta>]" },
+    { nome: "sondar", escreve: false, uso: "pje sondar <cnj>..." },
+    { nome: "processo", escreve: false, uso: "pje processo <cnj> [--json]" },
+    { nome: "filas", escreve: false, uso: "pje filas [--busca <txt>] [--etiqueta <nome>] [--json]" },
+    { nome: "etiquetas", escreve: false, uso: "pje etiquetas [--busca <txt>] [--fila <nome>] [--json]" },
+    {
+      nome: "processos",
+      escreve: false,
+      uso: "pje processos --fila <nome> | --etiqueta <nome|id> [--com <etq>]... [--qualquer <etq>]... [--sem <etq>]... [--sem-etiqueta] [--busca <txt>] [--classe <txt>] [--assunto <txt>] [--prioridade] [--sigiloso|--nao-sigiloso] [--parado-ha <dias>] [--ordem chegada|movimento|cnj] [--limite <n>] [--json|--cnjs|--csv [arq]]",
+    },
+    { nome: "pauta", escreve: false, uso: "pje pauta --de DD/MM/AAAA [--ate DD/MM/AAAA] [--json|--csv [arq]]" },
+    { nome: "etiquetar", escreve: false, uso: 'pje etiquetar "<etiqueta>" <cnj>... | --lista <arq|-> | --fila/--etiqueta + recortes [--json]', nota: "prévia: grava um PLANO e devolve o id; mostre ao usuário e espere o OK antes de aplicar" },
+    { nome: "desetiquetar", escreve: false, uso: 'pje desetiquetar "<etiqueta>" ... [--incluir-de-outros] [--json]', nota: "prévia, como etiquetar" },
+    { nome: "desfazer", escreve: false, uso: "pje desfazer <operação> [--json]", nota: "prévia para tirar o que a operação pôs" },
+    { nome: "aplicar", escreve: "PJe", uso: "pje aplicar <plano> [--json]", nota: "o ÚNICO que grava no PJe; só com o OK do usuário para aquela prévia" },
+    { nome: "registro", escreve: false, uso: "pje registro [--operacao <id>] [--json]" },
+  ],
+};
 
 // ---------------------------------------------------------------------------
 // Sessão
 // ---------------------------------------------------------------------------
 
-async function clienteOuFalhar(args, config) {
-  const s = resolverSessao(args, config);
-  if (!s || !s.cookie) {
-    console.log("Nenhuma sessão guardada. Rode:  pje login");
-    return null;
+// O cliente do download, com a sessão conferida. A falha é DITA com a causa
+// certa (sem sessão, expirada ou SEM REDE — ver conexao.mjs) e devolve o código.
+async function clienteOuFalhar(args, config, diz = console.log) {
+  const c = await abrirConexao(args, config);
+  if (c.falha) {
+    if (args.json) console.log(jsonAscii({ ok: false, erro: c.falha, motivo: c.motivo }));
+    else diz(c.falha);
+    return { saida: c.saida };
   }
-  const cli = criarCliente(s);
-  if (!(await cli.autenticado())) {
-    console.log("A sessão do PJe expirou.");
-    console.log("Rode:  pje login");
-    console.log("(nada foi gravado)");
-    return null;
-  }
-  return cli;
+  return { cli: c.cli };
 }
 
 // ---------------------------------------------------------------------------
@@ -294,12 +304,29 @@ async function cmdLogin(args, config) {
   console.log("(é um perfil separado do seu Chrome normal — o Chrome 136+ não");
   console.log(" permite depuração remota no perfil padrão)");
 
-  const chrome = await abrirChrome({
-    perfil: CAMINHOS.perfil,
-    url: urlBase,
-    chrome: args.chrome || config.chrome,
-    headless: !!args.headless,
-  });
+  let chrome;
+  try {
+    chrome = await abrirChrome({
+      perfil: CAMINHOS.perfil,
+      url: urlBase,
+      chrome: args.chrome || config.chrome,
+      headless: !!args.headless,
+    });
+  } catch (e) {
+    // No WSL sem Chrome do Linux o caminho mais curto é o Windows: o `pje` daqui
+    // usa a sessão de lá sozinho (a mais recente das duas — ver wsl.mjs).
+    if (ehWsl() && /não achei o Chrome/i.test(String(e && e.message))) {
+      console.log("Não há Chrome do Linux neste WSL.");
+      console.log("");
+      console.log("O caminho mais curto: faça o login pelo WINDOWS (PowerShell):");
+      console.log("  pje login " + urlBase);
+      console.log("e volte aqui: o pje do WSL usa a sessão do Windows sozinho.");
+      console.log("");
+      console.log("Ou instale o Chrome do Linux no WSL:  https://www.google.com/chrome/");
+      return SAIDA.SESSAO;
+    }
+    throw e;
+  }
   if (chrome.reusado) console.log("Reusando a janela que já estava aberta.");
 
   const cdp = await Cdp.conectar(chrome.versao.webSocketDebuggerUrl);
@@ -488,27 +515,45 @@ function linhaDoDiagnostico(d) {
 }
 
 async function cmdBaixar(args, config, { todos = false } = {}) {
-  const cli = await clienteOuFalhar(args, config);
-  if (!cli) return SAIDA.SESSAO;
+  // Com --json o stdout é SÓ o JSON do fim: tudo o que é para gente vai ao stderr.
+  const console = args.json ? { log: (...a) => globalThis.console.error(...a) } : globalThis.console;
+  const tela = args.json ? process.stderr : process.stdout;
+  const { cli, saida } = await clienteOuFalhar(args, config, console.log);
+  if (!cli) return saida;
 
   const destino = args.destino || config.destino || "autos";
-  let cnjs = lerListaCnj(args);
+  let cnjs = lerListaCnj(args, console.log);
+
+  // Erro de uso: no --json, também em JSON no stdout (quem lê o stdout não fica sem nada).
+  const usoErrado = (frase) => {
+    if (args.json) globalThis.console.log(jsonAscii({ ok: false, erro: frase, motivo: "uso" }));
+    else console.log(frase);
+    return SAIDA.USO;
+  };
 
   if (todos) {
     const achados = processosNoDestino(destino);
-    if (!achados.length) {
-      console.log("Não há nenhum processo baixado em " + destino + ".");
-      console.log("Baixe o primeiro com:  pje baixar <numero>");
-      return SAIDA.USO;
-    }
+    if (!achados.length) return usoErrado("Não há nenhum processo baixado em " + destino + ".\nBaixe o primeiro com:  pje baixar <numero>");
     const ja = new Set(cnjs);
     for (const a of achados) if (!ja.has(a.cnj)) cnjs.push(a.cnj);
   }
 
   if (!cnjs.length) {
-    console.log("Informe ao menos um processo:");
-    console.log("  pje baixar 0000000-00.0000.0.00.0000");
-    console.log("  pje baixar --lista processos.txt");
+    return usoErrado("Informe ao menos um processo:\n  pje baixar 0000000-00.0000.0.00.0000\n  pje baixar --lista processos.txt");
+  }
+
+  // A pasta é conferida ANTES do primeiro download: sem permissão de gravar (o
+  // sandbox do Codex só deixa a pasta do projeto — EPERM, medido), cada processo
+  // falharia com um erro de disco que não diz o que fazer.
+  try {
+    fs.mkdirSync(destino, { recursive: true });
+    const sonda = path.join(destino, ".pje-gravacao-" + process.pid);
+    fs.writeFileSync(sonda, "");
+    fs.unlinkSync(sonda);
+  } catch (e) {
+    const frase = fraseSemPermissaoDeGravar(path.resolve(destino), (e && e.code) || "erro");
+    if (args.json) globalThis.console.log(jsonAscii({ ok: false, erro: frase, motivo: "sem-permissao", codigo: e && e.code }));
+    else console.log(frase);
     return SAIDA.USO;
   }
 
@@ -517,13 +562,12 @@ async function cmdBaixar(args, config, { todos = false } = {}) {
     " · destino " + path.resolve(destino)
   );
   console.log(cnjs.length + " processo(s)\n");
-  fs.mkdirSync(destino, { recursive: true });
 
   const relatorio = [];
   let houveFalha = false;
 
   for (const cnj of cnjs) {
-    process.stdout.write(cnj + "\n");
+    tela.write(cnj + "\n");
     try {
       const r = await baixarProcesso(cli, cnj, {
         destinoRaiz: destino,
@@ -531,10 +575,10 @@ async function cmdBaixar(args, config, { todos = false } = {}) {
         concorrencia: Number(args.concorrencia) || config.concorrencia || 3,
         zip: !!args.zip,
         onProgresso: (feitas, total) => {
-          if (total) process.stdout.write("\r  baixando " + feitas + "/" + total + "   ");
+          if (total) tela.write("\r  baixando " + feitas + "/" + total + "   ");
         },
       });
-      process.stdout.write("\r" + " ".repeat(40) + "\r");
+      tela.write("\r" + " ".repeat(40) + "\r");
 
       if (r.jaEmDisco && !r.novas) {
         console.log("  nada novo (" + r.jaEmDisco + " peças já em disco)");
@@ -572,6 +616,7 @@ async function cmdBaixar(args, config, { todos = false } = {}) {
       if (r.sessaoMorreu) {
         console.log("\n  A sessão do PJe caiu no meio. Rode `pje login` e repita —");
         console.log("  o que já baixou está no disco e não será baixado de novo.");
+        if (args.json) globalThis.console.log(jsonDoBaixar(relatorio, destino, "A sessão do PJe caiu no meio: rode pje login e repita."));
         return SAIDA.SESSAO;
       }
     } catch (e) {
@@ -627,16 +672,35 @@ async function cmdBaixar(args, config, { todos = false } = {}) {
     for (const r of comCasca) console.log("  " + r.cnj + ": " + r.cascas.join(", "));
   }
 
-  if (args.json) {
-    console.log(JSON.stringify(
-      relatorio.map((r) => ({
-        cnj: r.cnj, pasta: r.pasta, erro: r.erro || null,
-        ok: r.resumo ? r.resumo.ok : 0,
-        falhas: r.resumo ? r.resumo.falhas : null,
-        baixadas: r.baixadas, reusadas: r.reusadas, zip: r.zip || null,
-      })), null, 2));
-  }
+  if (args.json) globalThis.console.log(jsonDoBaixar(relatorio, destino, null));
   return houveFalha ? SAIDA.PARCIAL : SAIDA.OK;
+}
+
+// O resumo do `baixar --json`: uma entrada por processo, com a pasta ABSOLUTA e o
+// que ficou de fora por motivo — o que o agente precisa para relatar sem ler o log.
+function jsonDoBaixar(relatorio, destino, interrompida) {
+  return jsonAscii({
+    ok: !interrompida,
+    destino: path.resolve(destino),
+    interrompida,
+    processos: relatorio.map((r) => ({
+      cnj: r.cnj,
+      // `r.pasta` JÁ traz o destino (`path.join(destinoRaiz, …)`): resolver contra
+      // o destino de novo dobraria o caminho relativo (`autos/autos/processo-…`).
+      pasta: r.pasta ? path.resolve(r.pasta) : null,
+      erro: r.erro || null,
+      pecas: r.resumo ? r.resumo.ok : 0,
+      paginas: r.resumo ? r.resumo.paginas : null,
+      falhas: r.resumo ? r.resumo.falhas - (r.midias || []).length : null,
+      baixadas: r.baixadas ?? null,
+      reusadas: r.reusadas ?? null,
+      midias: (r.midias || []).length,
+      abrirNoPje: r.cascas || [],
+      semDownload404: r.naoServiveis || [],
+      recusadas403: r.semPermissao || [],
+      zip: r.zip || null,
+    })),
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -644,8 +708,8 @@ async function cmdBaixar(args, config, { todos = false } = {}) {
 // ---------------------------------------------------------------------------
 
 async function cmdSondar(args, config) {
-  const cli = await clienteOuFalhar(args, config);
-  if (!cli) return SAIDA.SESSAO;
+  const { cli, saida } = await clienteOuFalhar(args, config);
+  if (!cli) return saida;
 
   const cnjs = lerListaCnj(args);
   if (!cnjs.length) {
@@ -713,42 +777,71 @@ async function cmdSondar(args, config) {
 // ---------------------------------------------------------------------------
 
 async function cmdStatus(args, config) {
-  console.log("Config:  " + CAMINHOS.config);
-  console.log("  base ......... " + (config.base || "(não definida — rode `pje login`)"));
-  console.log("  destino ...... " + path.resolve(args.destino || config.destino || "autos"));
-  console.log("  concorrência . " + (config.concorrencia || 3));
+  // Com --json, só o JSON no stdout.
+  const diz = args.json ? () => {} : (...a) => console.log(...a);
+  const destino = args.destino || config.destino || "autos";
+  diz("Config:  " + CAMINHOS.config);
+  diz("  base ......... " + (config.base || "(não definida — rode `pje login`)"));
+  diz("  destino ...... " + path.resolve(destino));
+  diz("  concorrência . " + (config.concorrencia || 3));
 
-  const s = resolverSessao({}, config);
-  console.log("\nSessão:  " + descrever(s));
+  // `estado`: viva | expirada | sem-rede | nenhuma. "Sem rede" NUNCA é dito como
+  // "expirada": no sandbox do Codex a conexão é barrada (EACCES), e mandar a
+  // pessoa refazer o login não resolveria nada (ver conexao.mjs).
+  const s = sessaoEfetiva({}, config);
+  const sessao = { estado: "nenhuma", capturadaEm: (s && s.capturadaEm) || null, deOnde: (s && s.deOnde) || null, base: (s && s.urlBase) || null };
+  diz("\nSessão:  " + descrever(s));
+  if (s && s.deOnde === "windows") diz("  origem ....... a do Windows (" + s.arquivoDoWindows + "), a mais recente — só lida");
+  let servidor = null;
   if (s && s.cookie) {
     try {
       const cli = criarCliente(s);
-      const viva = await cli.autenticado();
-      console.log("  estado ....... " + (viva ? "VIVA" : "expirada — rode `pje login`"));
-      if (viva) {
+      const est = await estadoDaSessao(cli);
+      sessao.estado = est.estado;
+      if (est.codigo) sessao.codigo = est.codigo;
+      if (est.estado === "viva") {
+        diz("  estado ....... VIVA");
         const info = await cli.statusInfo().catch(() => null);
-        if (info) console.log("  servidor ..... " + info.tribunal + " · " + info.instancia + " · v" + info.version);
-      }
+        if (info) {
+          servidor = { tribunal: info.tribunal, instancia: info.instancia, versao: info.version };
+          diz("  servidor ..... " + info.tribunal + " · " + info.instancia + " · v" + info.version);
+        }
+      } else if (est.estado === "sem-rede") {
+        diz("  estado ....... NÃO CONFERIDO: sem acesso ao PJe (" + (est.codigo || "rede") + ")\n");
+        diz(fraseSemRede(est.codigo).replace(/^/gm, "  "));
+      } else diz("  estado ....... expirada — rode `pje login`");
     } catch (e) {
-      console.log("  estado ....... não deu para conferir: " + e.message);
+      sessao.estado = "erro";
+      sessao.erro = e.message;
+      diz("  estado ....... não deu para conferir: " + e.message);
     }
   }
+  if (ehWsl() && (!s || sessao.estado !== "viva")) {
+    diz("  (no WSL vale a sessão mais recente: daqui ou do Windows — logar de qualquer lado serve)");
+  }
 
-  const destino = args.destino || config.destino || "autos";
   const achados = processosNoDestino(destino);
-  console.log("\nProcessos em " + path.resolve(destino) + ": " + achados.length);
-  for (const a of achados.slice(0, 30)) {
-    let n = "?";
+  diz("\nProcessos em " + path.resolve(destino) + ": " + achados.length);
+  const processos = [];
+  for (const a of achados) {
+    let pecas = null;
+    let geradoEm = null;
     try {
       const idx = JSON.parse(fs.readFileSync(path.join(destino, a.pasta, "indice.json"), "utf8"));
-      n = (idx.pecas || []).length + " peças · " +
-        new Date(idx.geradoEm).toLocaleDateString("pt-BR");
+      pecas = (idx.pecas || []).length;
+      geradoEm = idx.geradoEm || null;
     } catch {
       /* índice ilegível: mostra o que dá */
     }
-    console.log("  " + a.cnj + "  " + n);
+    processos.push({ cnj: a.cnj, pasta: path.resolve(destino, a.pasta), pecas, geradoEm });
   }
-  if (achados.length > 30) console.log("  ... e mais " + (achados.length - 30));
+  for (const p of processos.slice(0, 30)) {
+    diz("  " + p.cnj + "  " + (p.pecas === null ? "?" : p.pecas + " peças · " + new Date(p.geradoEm).toLocaleDateString("pt-BR")));
+  }
+  if (processos.length > 30) diz("  ... e mais " + (processos.length - 30));
+  if (args.json) {
+    console.log(jsonAscii({ ok: true, base: config.base || null, destino: path.resolve(destino), sessao, servidor, wsl: ehWsl(), processos }));
+  }
   return SAIDA.OK;
 }
 
@@ -757,6 +850,8 @@ function cmdLogout() {
   const p = apagarPerfil();
   console.log(s ? "Sessão apagada." : "Não havia sessão guardada.");
   console.log(p ? "Perfil do navegador apagado." : "Não havia perfil.");
+  // A do Windows NUNCA é apagada daqui (wsl.mjs): ela é do outro lado.
+  if (ehWsl()) console.log("A sessão do Windows, se houver, continua lá: saia por  pje logout  no Windows.");
   console.log("\nNo navegador, o login do PJe em si continua válido até você sair de lá.");
   return SAIDA.OK;
 }
@@ -774,6 +869,14 @@ async function principal() {
     return comando ? SAIDA.OK : SAIDA.USO;
   }
 
+  // Opção que o comando não conhece é RECUSADA (entrada.mjs, `OPCOES`). O `login`
+  // fica de fora: as opções dele são contrato com o app desktop.
+  const problema = problemaDasOpcoes(comando, args);
+  if (problema) {
+    console.log(args.json ? jsonAscii({ ok: false, erro: problema, motivo: "uso" }) : problema);
+    return SAIDA.USO;
+  }
+
   switch (comando) {
     case "login": return cmdLogin(args, config);
     case "baixar": return cmdBaixar(args, config);
@@ -781,6 +884,19 @@ async function principal() {
     case "sondar": return cmdSondar(args, config);
     case "status": return cmdStatus(args, config);
     case "logout": return cmdLogout();
+    case "processo": return cmdProcesso(args, config);
+    case "filas": return cmdFilas(args, config);
+    case "etiquetas": return cmdEtiquetas(args, config);
+    case "processos": return cmdProcessos(args, config);
+    case "pauta": return cmdPauta(args, config);
+    case "etiquetar": return cmdEtiquetar(args, config);
+    case "desetiquetar": return cmdDesetiquetar(args, config);
+    case "desfazer": return cmdDesfazer(args, config);
+    case "aplicar": return cmdAplicar(args, config);
+    case "registro": return cmdRegistro(args);
+    case "comandos":
+      console.log(args.json ? jsonAscii(COMANDOS) : COMANDOS.comandos.map((c) => c.uso + (c.escreve ? "   [escreve: " + c.escreve + "]" : "")).join("\n"));
+      return SAIDA.OK;
     default:
       console.log("Não conheço o comando `" + comando + "`.");
       console.log(AJUDA);

@@ -226,10 +226,18 @@ export function criarCliente({ urlBase, cookie, userAgent, extras, portao, sono,
           throw erroDe("a rota não respondeu em " + Math.round(teto / 1000) + "s: " + caminho, {
             erroDeRede: true,
             transitorio: true,
+            codigo: "TEMPO",
           });
         }
         saida = {};
-        throw erroDe("falha de rede em " + caminho + ": " + msgDe(e), { erroDeRede: true, transitorio: true });
+        // `codigo` (EACCES, ENOTFOUND…) vai numa PROPRIEDADE, e a mensagem continua
+        // a de sempre (a fila do app desktop a lê). O EACCES é o que o sandbox do
+        // Codex devolve: a conexão é barrada antes de sair (medido em 29/11/2026).
+        throw erroDe("falha de rede em " + caminho + ": " + msgDe(e), {
+          erroDeRede: true,
+          transitorio: true,
+          codigo: (e && e.cause && e.cause.code) || (e && e.code) || null,
+        });
       } finally {
         if (opts.tetoSoCabecalhos) clearTimeout(relogio);
       }

@@ -1,5 +1,5 @@
-# Instalador do `pje` para Windows: o CLI que baixa os autos do PJe e a skill
-# que ensina o Claude Code a usa-lo.
+# Instalador do `pje` para Windows: o CLI do PJe (autos, filas, etiquetas) e a
+# skill que ensina o Claude Code e o Codex a usa-lo.
 #
 # UMA LINHA, num PowerShell comum (nao precisa de administrador):
 #
@@ -15,7 +15,11 @@
 #   3. o Poppler (pdftoppm), que o Claude Code exige para ler PDF com mais de 10
 #      paginas -- versao FIXA e SHA-256 conferido
 #   4. o comando `pje` (pje.cmd para PowerShell/cmd, `pje` para o bash)
-#   5. a skill em %USERPROFILE%\.claude\skills\pje-autos
+#   5. a skill em %USERPROFILE%\.claude\skills\pje-autos (Claude Code) e em
+#      %USERPROFILE%\.agents\skills\pje-autos (Codex). Medido no Codex 0.155 pelo
+#      `codex debug prompt-input`: ele le ~/.codex/skills E ~/.agents/skills --
+#      por isso UM lugar so (nos dois, a skill apareceria duas vezes); o .agents
+#      e o que a documentacao atual dele indica. O Claude Code le so o .claude.
 #   6. as pastas no PATH do USUARIO (nunca no da maquina)
 #
 # REGRAS DESTE ARQUIVO, cada uma ja custou um defeito:
@@ -52,6 +56,7 @@
   $NODEDIR = Join-Path $BASE "node"
   $POPDIR = Join-Path $BASE "poppler"
   $SKILL  = Join-Path $env:USERPROFILE ".claude\skills\pje-autos"
+  $SKILLCODEX = Join-Path $env:USERPROFILE ".agents\skills\pje-autos"
   $TMP    = Join-Path $env:TEMP ("pje-instalar-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
 
   function Write-Passo($t) { Write-Host ""; Write-Host "=> $t" -ForegroundColor Cyan }
@@ -122,7 +127,7 @@
     return $true
   }
 
-  Write-Host "Instalador do pje -- autos do PJe para o Claude Code"
+  Write-Host "Instalador do pje -- o PJe para o Claude Code e o Codex"
 
   try {
     New-Item -ItemType Directory -Force -Path $BASE, $TMP | Out-Null
@@ -214,13 +219,15 @@
     Write-Feito "pje em $BIN"
 
     # --- 4. Skill ------------------------------------------------------------
-    Write-Passo "Skill do Claude Code"
+    Write-Passo "Skill do Claude Code e do Codex"
     $fonte = Join-Path $APP "cli\skill\pje-autos"
     if (-not (Test-Path (Join-Path $fonte "SKILL.md"))) { throw "a skill nao veio no pacote ($fonte)" }
-    if (Test-Path $SKILL) { Remove-Item -Recurse -Force $SKILL }
-    New-Item -ItemType Directory -Force -Path (Split-Path $SKILL) | Out-Null
-    Copy-Item -Recurse $fonte $SKILL
-    Write-Feito "skill pje-autos em $SKILL"
+    foreach ($alvo in @($SKILL, $SKILLCODEX)) {
+      if (Test-Path $alvo) { Remove-Item -Recurse -Force $alvo }
+      New-Item -ItemType Directory -Force -Path (Split-Path $alvo) | Out-Null
+      Copy-Item -Recurse $fonte $alvo
+      Write-Feito "skill pje-autos em $alvo"
+    }
 
     # --- 5. Poppler ----------------------------------------------------------
     # POR ULTIMO e NAO FATAL: numa maquina de tribunal, proxy ou antivirus podem
@@ -262,8 +269,10 @@
       Write-Host ""
     }
     @(
-      "No Claude Code, e so pedir, por exemplo:",
+      "No Claude Code ou no Codex, e so pedir, por exemplo:",
       "  baixe os autos do processo 0000000-00.0000.0.00.0000 e me faca um relatorio",
+      "  quais processos da fila X estao sem etiqueta?",
+      "No Codex, aprove o pje fora do sandbox: ele precisa de rede.",
       "",
       "Na primeira vez ele pergunta o endereco do seu PJe e abre a janela de login.",
       "",
@@ -273,7 +282,7 @@
       "  pje ajuda",
       "",
       "Atualizar: rode a mesma linha da instalacao de novo.",
-      "Desinstalar: pje logout, e apague $BASE e $SKILL"
+      "Desinstalar: pje logout, e apague $BASE, $SKILL e $SKILLCODEX"
     ) | ForEach-Object { Write-Host $_ }
   } catch {
     Write-Host ""

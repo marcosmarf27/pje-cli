@@ -213,9 +213,11 @@ export function tentarDaAreaDeTransferencia() {
 // PRECEDÊNCIA: o que o usuário passou na linha de comando vence o que está
 // salvo. Quem digitou `--clipboard` quer capturar de novo — provavelmente
 // porque a salva morreu —, e reusar a antiga só produziria o mesmo erro.
-export function resolverSessao(args, config) {
+// `opts.salva`: a sessão salva já escolhida por quem chama (no WSL, a mais recente
+// entre a daqui e a do Windows — ver wsl.mjs). Sem ela, a do disco, como sempre.
+export function resolverSessao(args, config, opts = {}) {
   const explicita = daOrigem(args);
-  const salva = explicita ? null : lerSessaoSalva();
+  const salva = explicita ? null : "salva" in opts ? opts.salva : lerSessaoSalva();
   const s = explicita || salva;
 
   if (!s) return null;
