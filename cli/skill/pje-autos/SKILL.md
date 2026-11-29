@@ -1,6 +1,6 @@
 ---
 name: pje-autos
-description: Usa o comando `pje` (login do próprio usuário no PJe, numa janela do Chrome) para BAIXAR e ANALISAR os autos de processos e para trabalhar o PAINEL do PJe — listar filas, etiquetas e processos com filtros, ver a pauta de audiências, e PÔR ou RETIRAR etiqueta (com prévia e o OK do usuário). Use SEMPRE que o usuário mandar um número de processo CNJ (NNNNNNN-DD.AAAA.J.TR.OOOO) ou uma planilha/lista de processos; pedir para baixar, ler, analisar, resumir ou fazer relatório de processo; perguntar o que há numa fila ou etiqueta do PJe; pedir para etiquetar ou desetiquetar; ou falar em "pje login" ou sessão do PJe expirada. NÃO use para peticionar, assinar, movimentar processo ou criar etiqueta nova, nem para o PJe KZ (endereço com `pjekz`, como o do TRT2).
+description: Usa o comando `pje` (login do próprio usuário no PJe, numa janela do Chrome) para BAIXAR e ANALISAR os autos de processos e para trabalhar o PAINEL do PJe — listar filas, etiquetas e processos com filtros, ver a pauta de audiências, PÔR ou RETIRAR etiqueta (com prévia e o OK do usuário) e, só com pedido explícito, MOVIMENTAR processos de uma fila ou CRIAR etiqueta nova (sem desfazer). Use SEMPRE que o usuário mandar um número de processo CNJ (NNNNNNN-DD.AAAA.J.TR.OOOO) ou uma planilha/lista de processos; pedir para baixar, ler, analisar, resumir ou fazer relatório de processo; perguntar o que há numa fila ou etiqueta do PJe; pedir para etiquetar, desetiquetar, movimentar ou criar etiqueta; ou falar em "pje login" ou sessão do PJe expirada. NÃO use para peticionar ou assinar, nem para o PJe KZ (endereço com `pjekz`, como o do TRT2).
 ---
 
 # O PJe pelo comando `pje`
@@ -285,17 +285,46 @@ Regras:
 - **Nunca** rode `pje aplicar` sem o OK explícito do usuário para aquele plano.
 - **Nunca** use `--incluir-de-outros` sem o usuário pedir: sem ele, a etiqueta
   posta por colega e a automática (Filtros do PJe) não são tiradas.
-- O `pje` **não cria etiqueta**: nome que não existe no cadastro é recusado. Para
-  uma etiqueta nova, o usuário a cria no PJe.
+- Nome que não existe no cadastro é recusado, com as parecidas. **Nunca** use o
+  `--criar` para "consertar" um nome que não foi achado: mostre as parecidas e
+  pergunte. Etiqueta nova, só quando o usuário PEDIU uma etiqueta nova (seção 8b).
 - Pôr tem desfazer: `pje desfazer <operação>` (outra prévia, outro aplicar) tira
   só o que aquela operação pôs e que ainda está no nome dele. **Retirar não tem
   desfazer.** `pje registro` mostra o que este computador já fez.
+
+## 8b. Sem desfazer: movimentar e criar etiqueta
+
+Duas escritas **não têm volta**, e por isso têm um comando de gravar PRÓPRIO,
+`pje aplicar-sem-desfazer <id>` (o `pje aplicar` as recusa):
+
+- **Movimentar** processos de uma fila por uma saída: o PJe fecha a tarefa, lança
+  os movimentos e segue o fluxo, em nome do usuário. Para voltar, só pela tela do PJe.
+  ```
+  pje saidas --fila "<fila>"                      as saídas e se a fila anda em lote
+  pje movimentar --fila "<fila>" --saida "<saída>" [recortes] --json   (prévia)
+  ```
+- **Criar etiqueta**: `pje etiquetar "<nome novo>" <processos> --criar --json`
+  (prévia). A etiqueta nasce no cadastro da UNIDADE INTEIRA e fica lá mesmo se
+  desfizer (o `pje desfazer` tira dos processos; apagar é pela tela do PJe).
+
+Regras, além das da seção 8:
+
+1. **Só com pedido EXPLÍCITO do usuário para aquilo** ("movimente", "mande para",
+   "crie a etiqueta"). Nunca como passo intermediário que você decidiu sozinho.
+2. Mostre a prévia **dizendo que não tem desfazer**: a saída exata (ou o nome exato
+   da etiqueta nova), quantos processos, e as parecidas que a prévia listar.
+3. Rode `pje aplicar-sem-desfazer <id>` só com o OK do usuário **para aquele plano**,
+   depois de ele ter lido que não volta.
+4. Movimentar só sai de uma FILA, e só de fila que o PJe deixa mover em lote. Antes de
+   gravar, cada processo é conferido de novo (ainda na fila, a saída ainda oferecida);
+   o que andou desde a prévia fica de fora. O primeiro "NÃO CONFIRMOU" ou "RECUSADO"
+   para o lote: relate e mande conferir no PJe antes de qualquer coisa.
 
 ## 9. Regras
 
 - **Nunca** abra, mostre ou copie o `sessao.json` nem o cookie. Ele é uma
   credencial ao portador: quem o tiver entra no PJe como o usuário.
-- O `pje` não peticiona, não assina, não movimenta processo e não cria etiqueta.
-  Para isso, o PJe.
+- O `pje` não peticiona e não assina. Movimentar e criar etiqueta, só como na
+  seção 8b.
 - PJe KZ (endereço com `pjekz`): não suportado. Diga isso.
 - `pje logout` apaga a sessão e o perfil do Chrome usado pelo `pje`.

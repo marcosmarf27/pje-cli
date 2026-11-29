@@ -13,8 +13,12 @@
 // As guardas são as da extensão (`src/lote.js`) e do app (`etiquetas-pje.ts`),
 // medidas no TJCE 2.9.7.0 (15/09/2026):
 // - o nome vai CRU e só se estiver no cadastro lido AGORA — nome que não casa
-//   exatamente faz o PJe CRIAR etiqueta nova para a unidade inteira. Este comando
-//   NUNCA cria etiqueta;
+//   exatamente faz o PJe CRIAR etiqueta nova para a unidade inteira. Criar só com
+//   `--criar` (pedido explícito), num plano marcado `irreversivel` que o `pje
+//   aplicar` RECUSA: ele vai pelo `pje aplicar-sem-desfazer` (o desfazer tira a
+//   etiqueta dos processos, mas ela fica no cadastro — não há rota para apagá-la).
+//   A regra do nome novo é a da extensão (`nomeDeEtiquetaNova`), e o que segue
+//   depois do 1º envio é o nome e o id que o PJe GRAVOU, relidos no cadastro;
 // - "já tem" é a regra do PJe (maiúsculas, sem aparar), conferida antes: vincular
 //   de novo responde 500;
 // - sucesso é a RELEITURA mostrando a etiqueta em nome de quem está conectado,
@@ -34,12 +38,43 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { pastaBase } from "./config.mjs";
 import { mesmaEtiqueta } from "./painel.mjs";
+import { normalizar } from "./filtros.mjs";
 
 export const VALIDADE_DO_PLANO_MS = 60 * 60 * 1000;
 export const CONCORRENCIA_DA_PREVIA = 3;
 
 export function caminhosDasEtiquetas(base = pastaBase()) {
-  return { planos: path.join(base, "planos"), registro: path.join(base, "registro-etiquetas.jsonl") };
+  return {
+    planos: path.join(base, "planos"),
+    registro: path.join(base, "registro-etiquetas.jsonl"),
+    registroMovimentacoes: path.join(base, "registro-movimentacoes.jsonl"),
+  };
+}
+
+/**
+ * O nome de uma etiqueta NOVA, ou o problema dele. A regra da extensão
+ * (`nomeDeEtiquetaNova` do lote.js): espaços juntados e aparados, de 2 a 80
+ * caracteres, sem caractere de controle. Inválido é recusado ANTES de escrever.
+ */
+export function nomeDeEtiquetaNova(txt) {
+  const nome = String(txt == null ? "" : txt).replace(/\s+/g, " ").trim();
+  if (nome.length < 2) return { problema: "o nome da etiqueta nova precisa de ao menos 2 caracteres" };
+  if (nome.length > 80) return { problema: "o nome da etiqueta nova passa de 80 caracteres" };
+  for (const c of nome) {
+    const n = c.charCodeAt(0);
+    if (n < 32 || n === 127) return { problema: "o nome da etiqueta nova tem caractere que não é de nome" };
+  }
+  return { nome };
+}
+
+/** As do cadastro que se parecem com o nome novo (contêm ou estão contidas, sem acento e caixa). Puro. */
+export function parecidas(cadastro, nome) {
+  const n = normalizar(nome);
+  if (n.length < 3) return [];
+  return cadastro.filter((t) => {
+    const c = normalizar(t.nome);
+    return c && (c.includes(n) || n.includes(c));
+  }).slice(0, 12);
 }
 
 const ehNaoEncontrado = (e) => /não foi encontrado/i.test(String((e && e.message) || e));
@@ -81,29 +116,35 @@ export function lerPlano(id, base) {
 // Registro
 // ---------------------------------------------------------------------------
 
+// As movimentações ficam num arquivo à parte (`registro-movimentacoes.jsonl`): são
+// outra natureza de escrita (sem desfazer), e o `pje registro` junta os dois.
 export function registrar(linha, base) {
-  const { registro } = caminhosDasEtiquetas(base);
-  fs.mkdirSync(path.dirname(registro), { recursive: true });
-  fs.appendFileSync(registro, JSON.stringify(linha) + "\n", "utf8");
+  const c = caminhosDasEtiquetas(base);
+  const arq = linha && linha.acao === "movimentar" ? c.registroMovimentacoes : c.registro;
+  fs.mkdirSync(path.dirname(arq), { recursive: true });
+  fs.appendFileSync(arq, JSON.stringify(linha) + "\n", "utf8");
 }
 
 export function lerRegistro(base) {
-  let texto = "";
-  try {
-    texto = fs.readFileSync(caminhosDasEtiquetas(base).registro, "utf8");
-  } catch {
-    return [];
-  }
+  const c = caminhosDasEtiquetas(base);
   const out = [];
-  for (const l of texto.split("\n")) {
-    if (!l.trim()) continue;
+  for (const arq of [c.registro, c.registroMovimentacoes]) {
+    let texto = "";
     try {
-      out.push(JSON.parse(l));
+      texto = fs.readFileSync(arq, "utf8");
     } catch {
-      /* linha partida (gravação interrompida): as outras valem */
+      continue;
+    }
+    for (const l of texto.split("\n")) {
+      if (!l.trim()) continue;
+      try {
+        out.push(JSON.parse(l));
+      } catch {
+        /* linha partida (gravação interrompida): as outras valem */
+      }
     }
   }
-  return out;
+  return out.sort((a, b) => String(a.quando).localeCompare(String(b.quando)));
 }
 
 /**
@@ -161,7 +202,9 @@ export async function preverPlano(deps, pedido) {
   const eu = await painel.usuario();
   if (eu.idUsuario === null) throw new Error("Não consegui confirmar quem está conectado ao PJe. Nada foi planejado.");
   const cadastro = await painel.cadastroDeEtiquetas();
-  exigirNoCadastro(cadastro, pedido.etiqueta, pedido.acao);
+  const criar = pedido.acao === "por" && !!pedido.etiqueta.criar;
+  if (criar) exigirAusente(cadastro, pedido.etiqueta.nome);
+  else exigirNoCadastro(cadastro, pedido.etiqueta, pedido.acao);
 
   const lista = pedido.alvos ? pedido.alvos.map((a) => a.cnj) : [...new Set(pedido.cnjs.map(String))];
   const idsDados = new Map((pedido.alvos || []).map((a) => [a.cnj, a.idProcesso]));
@@ -212,7 +255,11 @@ export async function preverPlano(deps, pedido) {
     perfil: eu.perfil,
     idUsuario: eu.idUsuario,
     acao: pedido.acao,
-    etiqueta: { id: pedido.etiqueta.id, nome: pedido.etiqueta.nome },
+    etiqueta: criar ? { id: null, nome: pedido.etiqueta.nome, criar: true } : { id: pedido.etiqueta.id, nome: pedido.etiqueta.nome },
+    // CRIAR deixa a etiqueta no cadastro da unidade para sempre: o plano vai pelo
+    // `pje aplicar-sem-desfazer`, nunca pelo `pje aplicar` (ver aplicarPlano).
+    irreversivel: criar,
+    parecidas: criar ? parecidas(cadastro, pedido.etiqueta.nome).map((t) => ({ id: t.id, nome: t.nome })) : undefined,
     incluirDeOutros: !!pedido.incluirDeOutros,
     desfaz: pedido.desfaz || null,
     // De onde vieram os processos e com que recorte: a prévia DIZ o recorte, para
@@ -242,6 +289,17 @@ export function exigirNoCadastro(cadastro, etiqueta, acao) {
   }
 }
 
+/**
+ * Para CRIAR, o nome não pode existir no cadastro — nem com outra caixa, nem sem
+ * acento: aí vale a do cadastro, nunca uma quase-gêmea (a regra da extensão).
+ */
+export function exigirAusente(cadastro, nome) {
+  const gemea = cadastro.find((t) => normalizar(t.nome) === normalizar(nome));
+  if (gemea) {
+    throw new Error('A etiqueta "' + gemea.nome.trim() + '" já existe no cadastro (id ' + gemea.id + "): use-a, sem criar outra quase igual.");
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Aplicar
 // ---------------------------------------------------------------------------
@@ -267,11 +325,33 @@ export async function aplicarPlano(deps, plano) {
   const quando = () => (deps.agora ? deps.agora() : new Date()).toISOString();
   const p = problemaDoPlano(plano, painel.ctx, deps.agora ? deps.agora() : new Date());
   if (p) throw new Error(p);
+  // O COMANDO CERTO para o plano: o que não tem desfazer completo (criar etiqueta)
+  // só pelo `pje aplicar-sem-desfazer` — a permissão dada ao `pje aplicar` numa lista
+  // de permissões de agente não pode passar a cobrir escrita sem volta.
+  if (!!plano.irreversivel !== !!deps.semDesfazer) {
+    throw new Error(
+      plano.irreversivel
+        ? 'Este plano CRIA a etiqueta "' + plano.etiqueta.nome + '" no cadastro da unidade, e ela fica lá mesmo se você desfizer. Grave com:  pje aplicar-sem-desfazer ' + plano.id
+        : "Este plano tem desfazer: grave com  pje aplicar " + plano.id
+    );
+  }
   const eu = await painel.usuario();
   if (eu.idUsuario === null || eu.idUsuario !== plano.idUsuario) {
     throw new Error("A sessão de agora não é a de quem fez a prévia. Faça a prévia de novo.");
   }
-  exigirNoCadastro(await painel.cadastroDeEtiquetas(), plano.etiqueta, plano.acao);
+  const cadastro = await painel.cadastroDeEtiquetas();
+  let idsAntes = null;
+  if (plano.etiqueta.criar) {
+    const exata = cadastro.find((t) => t.nome === plano.etiqueta.nome);
+    if (exata) {
+      // Alguém a criou depois da prévia, com o mesmo nome: usa-se a do cadastro.
+      plano.etiqueta = { id: exata.id, nome: exata.nome };
+      exigirNoCadastro(cadastro, plano.etiqueta, "por");
+    } else {
+      exigirAusente(cadastro, plano.etiqueta.nome);
+      idsAntes = new Set(cadastro.map((t) => t.id));
+    }
+  } else exigirNoCadastro(cadastro, plano.etiqueta, plano.acao);
 
   // Marca o plano ANTES da primeira escrita: uma segunda execução (o agente que
   // repete o comando) não pode aplicar de novo o que esta já pode ter aplicado.
@@ -292,8 +372,23 @@ export async function aplicarPlano(deps, plano) {
     let enviou = false;
     let r;
     try {
-      r = plano.acao === "por" ? await porUm(painel, it, plano, eu, () => (enviou = true)) : await retirarUm(painel, it, plano, eu, () => (enviou = true));
+      if (idsAntes) {
+        // A 1ª vez da etiqueta NOVA: o PJe a cria no `inserir`. Daqui em diante vale o
+        // nome e o id que ele GRAVOU (relidos no cadastro): se ele normalizar o nome,
+        // reenviar o digitado criaria outra etiqueta a cada processo.
+        r = await porUmCriando(painel, it, plano, eu, idsAntes, () => (enviou = true));
+        idsAntes = null;
+        if (r.resultado !== "aplicada") {
+          interrompida = "A criação da etiqueta não se confirmou no PJe (" + (r.motivo || r.resultado) + "). Parei antes dos outros processos: confira no PJe.";
+        }
+      } else {
+        r = plano.acao === "por" ? await porUm(painel, it, plano, eu, () => (enviou = true)) : await retirarUm(painel, it, plano, eu, () => (enviou = true));
+      }
     } catch (e) {
+      if (idsAntes) {
+        idsAntes = null;
+        interrompida = interrompida || "A criação da etiqueta não se confirmou no PJe. Parei antes dos outros processos: confira no PJe.";
+      }
       if (ehDeSessaoOuRede(e)) {
         interrompida = e.sessaoSuspeita
           ? "A sessão do PJe parece ter caído (" + e.message + "). Confira com `pje status`."
@@ -321,6 +416,7 @@ export async function aplicarPlano(deps, plano) {
             resultado: r.resultado,
             idTag: r.idTag ?? plano.etiqueta.id,
             idProcessoTag: r.idProcessoTag ?? null,
+            criou: r.criou || undefined,
             motivo: r.motivo || null,
           },
           deps.base
@@ -340,6 +436,34 @@ export async function aplicarPlano(deps, plano) {
     /* idem */
   }
   return { operacao: plano.id, itens, interrompida, conta };
+}
+
+/**
+ * Pôr a etiqueta NOVA no 1º processo: o `inserir` com o nome desconhecido faz o PJe
+ * criá-la. Quem diz que ela NASCEU é o cadastro relido (uma etiqueta que não estava
+ * lá, com o mesmo nome sem acento e caixa); daí em diante o plano segue com o nome e
+ * o id dela. Nascida e no processo em nome de quem está conectado = `aplicada`.
+ */
+async function porUmCriando(painel, it, plano, eu, idsAntes, marcarEnvio) {
+  marcarEnvio();
+  const { status } = await painel.vincularEtiqueta(it.idProcesso, plano.etiqueta.nome);
+  const novas = (await painel.cadastroDeEtiquetas()).filter((t) => !idsAntes.has(t.id) && normalizar(t.nome) === normalizar(plano.etiqueta.nome));
+  if (novas.length !== 1) {
+    return {
+      resultado: "nao-confirmou",
+      motivo: novas.length
+        ? "apareceram " + novas.length + " etiquetas novas com esse nome no cadastro"
+        : status === 200
+          ? "o PJe respondeu, mas a etiqueta nova não apareceu no cadastro"
+          : "o PJe recusou (HTTP " + status + ")",
+    };
+  }
+  plano.etiqueta = { id: novas[0].id, nome: novas[0].nome, criada: true };
+  const noProcesso = (await painel.etiquetasDoProcesso(it.idProcesso)).find((t) => t.idTag === novas[0].id);
+  if (noProcesso && noProcesso.idUsuario === eu.idUsuario) {
+    return { resultado: "aplicada", motivo: null, idTag: noProcesso.idTag, idProcessoTag: noProcesso.idProcessoTag, criou: true };
+  }
+  return { resultado: "nao-confirmou", motivo: "a etiqueta nasceu no cadastro, mas não apareceu no processo em seu nome" };
 }
 
 async function porUm(painel, it, plano, eu, marcarEnvio) {

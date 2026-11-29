@@ -15,7 +15,7 @@ export const RE_CNJ = /\b\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4}\b/;
 export const FLAGS = new Set([
   "forcar", "zip", "json", "sessao-atual", "clipboard", "ajuda", "help", "h", "versao", "headless",
   // Os do painel (filtros e saídas): nenhum leva valor.
-  "sem-etiqueta", "prioridade", "sigiloso", "nao-sigiloso", "cnjs", "incluir-de-outros",
+  "sem-etiqueta", "prioridade", "sigiloso", "nao-sigiloso", "cnjs", "incluir-de-outros", "criar",
 ]);
 
 /**
@@ -142,18 +142,21 @@ export const OPCOES = {
   processos: [...SESSAO, ...RECORTES, "cnjs", "csv"],
   processo: [...SESSAO],
   pauta: [...SESSAO, "de", "ate", "csv"],
-  etiquetar: [...SESSAO, ...RECORTES, "lista", "processos"],
+  etiquetar: [...SESSAO, ...RECORTES, "lista", "processos", "criar"],
   desetiquetar: [...SESSAO, ...RECORTES, "lista", "processos", "incluir-de-outros"],
   desfazer: [...SESSAO],
   aplicar: [...SESSAO],
+  "aplicar-sem-desfazer": [...SESSAO],
+  saidas: [...SESSAO, "fila"],
+  movimentar: [...SESSAO, ...RECORTES, "saida"],
   registro: ["json", "operacao"],
 };
 
 /** Quantos argumentos posicionais cada comando aceita: [mínimo, máximo]. */
 const POSICIONAIS = {
   status: [0, 0], logout: [0, 0], comandos: [0, 0], filas: [0, 0], etiquetas: [0, 0],
-  processos: [0, 0], pauta: [0, 0], registro: [0, 0],
-  processo: [1, 1], desfazer: [1, 1], aplicar: [1, 1],
+  processos: [0, 0], pauta: [0, 0], registro: [0, 0], saidas: [0, 0], movimentar: [0, 0],
+  processo: [1, 1], desfazer: [1, 1], aplicar: [1, 1], "aplicar-sem-desfazer": [1, 1],
 };
 
 /** O problema com as opções e os argumentos deste comando, ou `null`. Puro. */

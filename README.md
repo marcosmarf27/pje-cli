@@ -32,7 +32,9 @@ digitalizadas, e respondem dizendo de onde tiraram cada afirmação: a peça, o 
 
 E ele traz o **painel do PJe** para o terminal: as suas filas, as etiquetas da unidade, os
 processos de cada uma com filtros (sem etiqueta, parados há N dias, por classe…), a pauta de
-audiências — e **põe ou retira etiqueta** em lote, sempre com uma prévia antes.
+audiências — e **põe ou retira etiqueta** em lote, sempre com uma prévia antes. Com uma
+confirmação à parte, porque não têm volta, ele também **movimenta processos** de uma fila e
+**cria etiquetas**.
 
 <p align="center">
   <img src="docs/capa.png" alt="Ilustração com dados fictícios: a capa de uns autos, a pasta com as peças numeradas na ordem do processo e uma resposta do Claude Code que cita a Petição Inicial, id 1000001, folha 4" width="860">
@@ -186,11 +188,31 @@ pje desfazer 3f9c1a2b                                                    # prév
 - **Só `pje aplicar <id>` grava no PJe**, um processo por vez, conferindo cada um no PJe
   depois. O plano vale uma hora e se aplica uma vez. Com um agente, é este o comando que ele
   pede para você aprovar.
-- O `pje` **nunca cria etiqueta**: nome que não está no cadastro da unidade é recusado.
+- Nome que não está no cadastro da unidade é recusado, com as parecidas. Etiqueta nova só
+  com `--criar` (seção abaixo).
 - Ao retirar, a etiqueta posta por colega e a automática (Filtros do PJe) **ficam**, salvo
   `--incluir-de-outros`.
 - Pôr tem desfazer (tira só o que aquela operação pôs e que ainda está no seu nome); retirar
   não. `pje registro` mostra o que este computador já fez.
+
+### Movimentar e criar etiqueta: sem desfazer
+
+```sh
+pje saidas --fila "[Sec] Cumprir decisão"                                        # as saídas e se a fila anda em lote
+pje movimentar --fila "[Sec] Cumprir decisão" --saida "Concluso para despacho"   # prévia
+pje etiquetar "Prioridade da corregedoria" --fila "[Gab] Minutar" --criar        # prévia de criar e pôr
+pje aplicar-sem-desfazer 7b2e90c1                                                # grava um desses
+```
+
+- Estes não voltam atrás: movimentar fecha a tarefa e segue o fluxo do PJe, e a etiqueta
+  criada fica no cadastro da unidade (o `pje desfazer` a tira dos processos, não do cadastro).
+- Por isso eles têm um comando de gravar **próprio**, `pje aplicar-sem-desfazer`; o
+  `pje aplicar` os recusa. Num agente, quem liberou o `pje aplicar` não liberou estes.
+- Movimentar só sai de uma fila, e só de fila que o PJe deixa mover em lote (a mesma trava
+  da tela dele). Antes de gravar, cada processo é conferido de novo; o primeiro que o PJe
+  não confirmar para o lote.
+- Com `--criar`, se já houver uma etiqueta com o mesmo nome (sem acento e sem maiúsculas),
+  vale a que existe: ele não cria uma quase-gêmea.
 
 ## No terminal, sem agente
 
@@ -204,6 +226,8 @@ O `pje` também funciona sozinho:
 | `pje atualizar` | Atualiza todos os processos já baixados. |
 | `pje status` | Diz se a sessão está ativa e o que já foi baixado. |
 | `pje filas` · `pje etiquetas` · `pje processos` | O painel do PJe, com filtros (seção acima). |
+| `pje etiquetar` · `pje aplicar` · `pje desfazer` | Pôr e retirar etiqueta, com prévia e desfazer. |
+| `pje movimentar` · `pje aplicar-sem-desfazer` | Movimentar e criar etiqueta, com prévia e sem desfazer. |
 | `pje ajuda` · `pje comandos --json` | Todos os comandos (o segundo, para agentes e scripts). |
 | `pje logout` | Apaga a sessão e o perfil do Chrome usado pelo `pje`. |
 
@@ -214,10 +238,10 @@ O `pje` também funciona sozinho:
 - **A sessão vale como o seu login.** Ela fica no seu perfil
   (`%LOCALAPPDATA%\tecjustica-pje\sessao.json`, ou `~/.tecjustica-pje/` no Linux). Não
   compartilhe essa pasta; `pje logout` a apaga.
-- **Lê, e só escreve etiqueta — com prévia.** O `pje` não peticiona, não assina, não movimenta
-  processo e não cria etiqueta. A única escrita é pôr ou retirar etiqueta que já existe, e só pelo
-  `pje aplicar`, depois da prévia. Ele usa as mesmas rotas que a tela do PJe usa, baixa poucas
-  peças por vez e espera quando o servidor pede.
+- **Escreve só com prévia.** O `pje` não peticiona e não assina. Pôr e retirar etiqueta gravam
+  pelo `pje aplicar`; movimentar e criar etiqueta, que não têm volta, só pelo
+  `pje aplicar-sem-desfazer` — sempre depois da prévia. Ele usa as mesmas rotas que a tela do
+  PJe usa, baixa poucas peças por vez e espera quando o servidor pede.
 - **Fala só com o PJe.** A análise é feita pelo Claude Code ou pelo Codex, na sua conta.
 
 ## Onde funciona
@@ -226,6 +250,7 @@ O `pje` também funciona sozinho:
 |---|---|
 | ✅ **TJCE, 1º grau** | Testado: login, download e análise. |
 | ✅ **Filas, etiquetas, processos, pauta e etiquetar** | Testados no TJCE, 1º grau: 127 filas, uma fila de 1.290 processos lida inteira em 3 s, os filtros, a pauta de um mês, e pôr, conferir e desfazer uma etiqueta num processo real. |
+| ➖ **Movimentar e criar etiqueta** | Novos. Passaram nos testes contra um PJe simulado, com as mesmas regras da extensão TecJustiça PJe; ainda não foram feitos num PJe real. |
 | ➖ **Outros tribunais no PJe 1.x** | Deve funcionar (é o mesmo PJe em que roda a extensão TecJustiça PJe), mas ainda não foi validado. Se testar no seu, [conte aqui](https://github.com/marcosmarf27/pje-cli/issues/new?template=tribunal.yml). |
 | ❌ **PJe KZ** (endereço com `pjekz`, como o do TRT2) | Não funciona: não tem as rotas de que o `pje` depende. Ele avisa e para. |
 | ✅ **Windows 10 e 11** · ✅ **WSL (Ubuntu)** · ➖ **macOS** | Com Google Chrome (no Windows, o Edge também serve). O macOS não foi testado. |

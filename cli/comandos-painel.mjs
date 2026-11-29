@@ -22,8 +22,10 @@ import {
   lerRegistro,
   alvosDoDesfazer,
   problemaDoPlano,
+  nomeDeEtiquetaNova,
   VALIDADE_DO_PLANO_MS,
 } from "./etiquetar.mjs";
+import { preverMovimento, aplicarMovimento, saidasDaFila, problemaDaFila } from "./movimentar.mjs";
 
 export const SAIDA = { OK: 0, USO: 1, SESSAO: 2, PARCIAL: 3, REDE: 4 };
 
@@ -484,6 +486,8 @@ const SITUACAO = {
   "nao-tem": "não tem",
   "de-colega": "de colega — fica",
   automatica: "automática (Filtros do PJe) — fica",
+  "vai-andar": "vai andar (movimentar)",
+  "sem-instancia": "sem a instância da tarefa — fica",
 };
 
 const RESULTADO = {
@@ -495,15 +499,30 @@ const RESULTADO = {
   "nao-confirmou": "NÃO CONFIRMOU",
   falhou: "FALHOU",
   "nao-feito": "não feito",
+  movimentado: "movimentado",
+  "ja-andou": "já tinha andado — nada enviado",
+  "sem-a-saida": "sem essa saída agora — nada enviado",
+  recusado: "RECUSADO pelo PJe",
 };
 
 function textoDoPlano(plano, origemTxt) {
   const verbo = plano.desfaz ? "DESFAZER a operação " + plano.desfaz + " — tirar" : plano.acao === "por" ? "PÔR" : "RETIRAR";
   const alvo = plano.acao === "por" ? "vai-receber" : "vai-sair";
   const linhas = [
-    "PRÉVIA (nada foi gravado no PJe): " + verbo + ' a etiqueta "' + plano.etiqueta.nome.trim() + '"' + (origemTxt ? " · " + origemTxt : ""),
+    "PRÉVIA (nada foi gravado no PJe): " + verbo + " a etiqueta " + (plano.etiqueta.criar ? "NOVA " : "") + '"' + plano.etiqueta.nome.trim() + '"' + (origemTxt ? " · " + origemTxt : ""),
     "Conectado como: " + (plano.perfil || "?") + " · " + plano.host,
   ];
+  if (plano.etiqueta.criar) {
+    linhas.push(
+      "",
+      'ATENÇÃO: "' + plano.etiqueta.nome + '" NÃO existe no cadastro. Ao gravar, ela será CRIADA para a unidade inteira,',
+      "e FICA no cadastro mesmo se você desfizer (o desfazer tira dos processos; apagar a etiqueta é pela tela do PJe)."
+    );
+    if (plano.parecidas && plano.parecidas.length) {
+      linhas.push("Parecidas que JÁ existem (talvez você quisesse uma delas):");
+      for (const t of plano.parecidas) linhas.push('  "' + t.nome.trim() + '"  (id ' + t.id + ")");
+    }
+  }
   if (plano.recorte && plano.recorte.origem.tipo !== "lista") linhas.push("Recorte: " + plano.recorte.texto);
   linhas.push("");
   for (const [sit, n] of Object.entries(plano.resumo)) linhas.push("  " + String(n).padStart(5) + "  " + (SITUACAO[sit] || sit));
@@ -521,7 +540,7 @@ function textoDoPlano(plano, origemTxt) {
   linhas.push("");
   if (plano.aEscrever) {
     linhas.push(
-      "Para gravar no PJe (vale " + Math.round(VALIDADE_DO_PLANO_MS / 60000) + " min):  pje aplicar " + plano.id,
+      "Para gravar no PJe (vale " + Math.round(VALIDADE_DO_PLANO_MS / 60000) + " min):  " + comandoDeGravar(plano),
       plano.acao === "retirar" && !plano.desfaz ? "Atenção: retirar não tem desfazer." : "Depois, se precisar:  pje desfazer " + plano.id
     );
   } else linhas.push("Nada a gravar.");
@@ -540,7 +559,21 @@ async function cmdPlanejar(acao, args, config) {
       );
     }
     const cadastro = await painel.cadastroDeEtiquetas();
-    const etiqueta = resolverOuFalhar(cadastro, nome, "etiqueta");
+    // CRIAR só com `--criar`, pedido explícito. Sem ele, nome fora do cadastro é
+    // recusado — e a recusa NÃO sugere o `--criar`: um agente seguiria a dica sozinho,
+    // e um erro de digitação viraria etiqueta nova na unidade.
+    let etiqueta;
+    const r0 = resolverNome(cadastro, nome);
+    if (r0.item) {
+      etiqueta = r0.item;
+      if (args.criar) m.diz('A etiqueta "' + r0.item.nome.trim() + '" já existe no cadastro (id ' + r0.item.id + "): vou usar essa, sem criar outra.");
+    } else if (args.criar && acao === "por" && !r0.ambiguos) {
+      const n = nomeDeEtiquetaNova(nome);
+      if (n.problema) throw new ErroDeUso("Não dá para criar: " + n.problema + ".");
+      etiqueta = { id: null, nome: n.nome, criar: true };
+    } else {
+      throw new ErroDeUso(fraseDoNaoResolvido(r0, "etiqueta", nome));
+    }
 
     let alvos = null;
     let cnjs = [];
@@ -582,12 +615,17 @@ async function cmdPlanejar(acao, args, config) {
     m.entregar(
       {
         plano: { ...plano, idUsuario: undefined },
-        aplicar: plano.aEscrever ? "pje aplicar " + plano.id : null,
+        aplicar: plano.aEscrever ? comandoDeGravar(plano) : null,
       },
       textoDoPlano(plano, origemTxt)
     );
     return SAIDA.OK;
   });
+}
+
+/** O comando que grava ESTE plano: o que não tem desfazer completo vai por outro. */
+function comandoDeGravar(plano) {
+  return (plano.irreversivel ? "pje aplicar-sem-desfazer " : "pje aplicar ") + plano.id;
 }
 
 export const cmdEtiquetar = (args, config) => cmdPlanejar("por", args, config);
@@ -601,6 +639,9 @@ export function cmdDesfazer(args, config) {
     const linhas = lerRegistro();
     const daOp = linhas.filter((l) => l.operacao === op);
     if (!daOp.length) throw new ErroDeUso("Não achei a operação " + op + " no registro desta máquina. Veja:  pje registro");
+    if (daOp.some((l) => l.acao === "movimentar")) {
+      throw new ErroDeUso("A operação " + op + " MOVIMENTOU processos: movimentar não tem desfazer. Para voltar um processo, use a tela do PJe.");
+    }
     if (daOp.every((l) => l.acao === "retirar")) throw new ErroDeUso("A operação " + op + " RETIROU etiquetas: retirar não tem desfazer (pôr de novo trocaria o autor da etiqueta). Use pje etiquetar.");
     if (daOp[0].host !== painel.ctx.host) throw new ErroDeUso("A operação " + op + " foi feita em " + daOp[0].host + "; a sessão de agora é de " + painel.ctx.host + ".");
     const alvos = alvosDoDesfazer(linhas, op);
@@ -620,16 +661,31 @@ export function cmdDesfazer(args, config) {
   });
 }
 
-export function cmdAplicar(args, config) {
+/**
+ * GRAVA um plano. DOIS comandos, de propósito: `pje aplicar` (pôr e retirar
+ * etiqueta, que têm volta) e `pje aplicar-sem-desfazer` (movimentar e criar
+ * etiqueta). Quem libera o `pje aplicar` na lista de permissões de um agente não
+ * libera escrita sem volta; cada um RECUSA o plano do outro, dizendo qual é.
+ */
+function cmdGravar(semDesfazer, args, config) {
   const m = modo(args);
   return comPainel(args, config, m, async ({ painel }) => {
     const id = String(args._[0] || "").trim();
     const plano = lerPlano(id);
-    if (!plano) throw new ErroDeUso("Não achei o plano " + (id || "(vazio)") + ". Faça a prévia: pje etiquetar / desetiquetar / desfazer");
+    if (!plano) throw new ErroDeUso("Não achei o plano " + (id || "(vazio)") + ". Faça a prévia: pje etiquetar / desetiquetar / desfazer / movimentar");
+    if (!!plano.irreversivel !== semDesfazer) {
+      throw new ErroDeUso(
+        plano.irreversivel
+          ? (plano.acao === "movimentar" ? "Este plano MOVIMENTA processos" : 'Este plano CRIA a etiqueta "' + plano.etiqueta.nome + '" no cadastro da unidade') +
+              ", e isso não tem desfazer. Grave com:  pje aplicar-sem-desfazer " + plano.id
+          : "Este plano tem desfazer: grave com  pje aplicar " + plano.id
+      );
+    }
     // Conferido ANTES de anunciar: no 1º teste real, a reaplicação imprimia "Pondo a
     // etiqueta…" e só depois "já foi aplicado" — quem lê a 1ª linha acha que gravou.
     const problema = problemaDoPlano(plano, painel.ctx);
     if (problema) throw new ErroDeUso(problema);
+    if (plano.acao === "movimentar") return gravarMovimento(m, painel, plano);
     let parar = false;
     const aoCtrlC = () => {
       if (parar) return;
@@ -645,6 +701,7 @@ export function cmdAplicar(args, config) {
       r = await aplicarPlano(
         {
           painel,
+          semDesfazer,
           deveParar: () => parar,
           aoProgresso: (n, total, it) => m.diz("  " + String(n).padStart(String(total).length) + "/" + total + "  " + it.cnj + "  " + (RESULTADO[it.resultado] || it.resultado) + (it.motivo ? " — " + it.motivo : "")),
         },
@@ -662,12 +719,151 @@ export function cmdAplicar(args, config) {
     const linhas = ["", "Operação " + r.operacao + ": " + (resumo || "nada a fazer")];
     if (r.interrompida) linhas.push("Interrompida: " + r.interrompida);
     if (r.conta["nao-confirmou"]) linhas.push("NÃO CONFIRMOU = o PJe pode ter gravado. Confira esses processos (pje processo <cnj>) antes de repetir.");
+    if (plano.etiqueta.criada) linhas.push('A etiqueta "' + plano.etiqueta.nome + '" nasceu agora no cadastro da unidade (id ' + plano.etiqueta.id + ").");
     if (plano.acao === "por" && r.conta.aplicada) linhas.push("Para desfazer (tira só o que esta operação pôs):  pje desfazer " + r.operacao);
     linhas.push("Registro desta máquina:  pje registro --operacao " + r.operacao);
-    m.entregar({ operacao: r.operacao, conta: r.conta, interrompida: r.interrompida, itens: r.itens }, linhas.join("\n"));
+    m.entregar(
+      { operacao: r.operacao, conta: r.conta, interrompida: r.interrompida, etiqueta: plano.etiqueta, itens: r.itens },
+      linhas.join("\n")
+    );
     if (r.interrompida && /sessão/i.test(r.interrompida)) return SAIDA.SESSAO;
     return ruins ? SAIDA.PARCIAL : SAIDA.OK;
   });
+}
+
+export const cmdAplicar = (args, config) => cmdGravar(false, args, config);
+export const cmdAplicarSemDesfazer = (args, config) => cmdGravar(true, args, config);
+
+// ---------------------------------------------------------------------------
+// Movimentar: pje saidas (lê) · pje movimentar (prévia) · aplicar-sem-desfazer
+// ---------------------------------------------------------------------------
+
+/** As saídas de uma fila e se ela anda em lote. Só lê (a fila não é lida inteira). */
+export function cmdSaidas(args, config) {
+  const m = modo(args);
+  return comPainel(args, config, m, async ({ painel }) => {
+    if (!um(args.fila)) throw new ErroDeUso('Informe a fila:  pje saidas --fila "<fila>"   (as filas: pje filas)');
+    const fila = resolverOuFalhar(await painel.filas(), um(args.fila), "fila");
+    const res = await painel.resumoDaFila(fila.nome);
+    const saidas = res.instancias.length ? await saidasDaFila(painel, res.instancias) : [];
+    const trava = problemaDaFila(res.podeMovimentarEmLote);
+    m.entregar(
+      { fila: fila.nome, total: res.total, podeMovimentarEmLote: res.podeMovimentarEmLote, saidas },
+      [
+        "Fila: " + fila.nome.trim() + " (" + res.total + " processos)",
+        "Anda em lote: " + (res.podeMovimentarEmLote === true ? "sim" : res.podeMovimentarEmLote === false ? "NÃO" : "não se sabe"),
+        trava ? trava : "",
+        "",
+        saidas.length ? "Saídas (da tarefa desta fila):\n" + saidas.map((s) => '  "' + s + '"').join("\n") : "Nenhuma saída à vista.",
+        "",
+        saidas.length && !trava ? 'Prévia:  pje movimentar --fila "' + fila.nome.trim() + '" --saida "<saída>" [recortes]' : "",
+      ]
+        .filter((l, i, a) => l !== "" || (i > 0 && a[i - 1] !== ""))
+        .join("\n")
+        .replace(/\n+$/, "")
+    );
+    return SAIDA.OK;
+  });
+}
+
+/** A PRÉVIA de movimentar: só lê, grava um plano que só o `aplicar-sem-desfazer` executa. */
+export function cmdMovimentar(args, config) {
+  const m = modo(args);
+  return comPainel(args, config, m, async ({ painel }) => {
+    if (!um(args.fila)) throw new ErroDeUso('Movimentar só a partir de uma fila:  pje movimentar --fila "<fila>" --saida "<saída>"   (as saídas: pje saidas --fila "<fila>")');
+    if (um(args.etiqueta)) throw new ErroDeUso("Movimentar só a partir de uma FILA (é dela que vem a tarefa de cada processo). Para recortar por etiqueta: --com <etiqueta>.");
+    if (!um(args.saida)) throw new ErroDeUso('Diga a saída:  --saida "<saída>"   (as desta fila: pje saidas --fila "' + um(args.fila) + '")');
+    const r = await escolherProcessos(painel, args, m);
+    if (!r.itens.length) throw new ErroDeUso("Nenhum processo da fila sobrou depois dos recortes.");
+    m.diz("Conferindo a fila e a saída no PJe…");
+    let plano;
+    try {
+      plano = await preverMovimento(
+        { painel },
+        { fila: r.origem.nome, itens: r.itens, podeMovimentarEmLote: r.origem.podeMovimentarEmLote, saidaDigitada: um(args.saida), recorte: recorteDe(args, r.origem) }
+      );
+    } catch (e) {
+      if (e && (e.erroDeRede || e.sessaoSuspeita)) throw e;
+      throw new ErroDeUso(e.message);
+    }
+    if (plano.aEscrever) gravarPlano(plano);
+    m.entregar(
+      { plano: { ...plano, idUsuario: undefined }, aplicar: plano.aEscrever ? comandoDeGravar(plano) : null, semDesfazer: true },
+      textoDoMovimento(plano, r)
+    );
+    return SAIDA.OK;
+  });
+}
+
+function textoDoMovimento(plano, r) {
+  const linhas = [
+    "PRÉVIA (nada foi gravado no PJe): MOVIMENTAR pela saída \"" + plano.saida + '"',
+    "Fila: " + plano.fila.trim() + " · " + plano.aEscrever + " de " + r.total + " processos · conectado como " + (plano.perfil || "?"),
+  ];
+  if (plano.recorte && plano.recorte.filtros.length) linhas.push("Recorte: " + plano.recorte.texto);
+  linhas.push(
+    "",
+    "ATENÇÃO: MOVIMENTAR NÃO TEM DESFAZER. O PJe fecha a tarefa de cada processo por esta saída,",
+    "lança os movimentos e segue o fluxo, em seu nome. Para voltar, só pela tela do PJe.",
+    ""
+  );
+  for (const [sit, n] of Object.entries(plano.resumo)) linhas.push("  " + String(n).padStart(5) + "  " + (SITUACAO[sit] || sit));
+  const vao = plano.itens.filter((x) => x.situacao === "vai-andar");
+  if (vao.length) {
+    linhas.push("", "Vão andar:");
+    for (const x of vao.slice(0, 40)) linhas.push("  " + x.cnj);
+    if (vao.length > 40) linhas.push("  … e mais " + (vao.length - 40) + " (todos no --json)");
+  }
+  linhas.push("");
+  if (plano.aEscrever) {
+    linhas.push(
+      "Antes de gravar, cada processo é conferido de novo (a tarefa ainda nesta fila, a saída ainda oferecida).",
+      "Para gravar no PJe (vale " + Math.round(VALIDADE_DO_PLANO_MS / 60000) + " min, SEM desfazer):  " + comandoDeGravar(plano)
+    );
+  } else linhas.push("Nada a movimentar.");
+  return linhas.join("\n");
+}
+
+async function gravarMovimento(m, painel, plano) {
+  let parar = false;
+  const aoCtrlC = () => {
+    if (parar) return;
+    parar = true;
+    m.diz("\nParando depois do processo atual… (o que já andou fica registrado)");
+  };
+  process.on("SIGINT", aoCtrlC);
+  let r;
+  try {
+    m.diz("Movimentando " + plano.aEscrever + ' processo(s) pela saída "' + plano.saida + '", um por vez, SEM desfazer. Ctrl+C para no próximo.');
+    r = await aplicarMovimento(
+      {
+        painel,
+        semDesfazer: true,
+        deveParar: () => parar,
+        aoProgresso: (n, total, it) =>
+          m.diz(
+            "  " + String(n).padStart(String(total).length) + "/" + total + "  " + it.cnj + "  " + (RESULTADO[it.resultado] || it.resultado) +
+              (it.destino && it.destino.length ? " → " + it.destino.map((d) => d.trim()).join(" | ") : "") +
+              (it.motivo ? " — " + it.motivo : "")
+          ),
+      },
+      plano
+    );
+  } catch (e) {
+    if (!e.erroDeRede && !e.sessaoSuspeita) throw new ErroDeUso(e.message);
+    throw e;
+  } finally {
+    process.off("SIGINT", aoCtrlC);
+  }
+  const ruins = (r.conta["nao-confirmou"] || 0) + (r.conta.recusado || 0) + (r.conta.falhou || 0) + (r.conta["nao-feito"] || 0);
+  const resumo = Object.entries(r.conta).map(([k, n]) => n + " " + (RESULTADO[k] || k)).join(" · ");
+  const linhas = ["", "Operação " + r.operacao + ": " + (resumo || "nada a fazer")];
+  if (r.interrompida) linhas.push("Interrompida: " + r.interrompida);
+  if (r.conta["nao-confirmou"]) linhas.push("NÃO CONFIRMOU = o processo pode ter andado. Confira no PJe (pje processo <cnj>) antes de qualquer coisa.");
+  linhas.push("Movimentar não tem desfazer. Registro desta máquina:  pje registro --operacao " + r.operacao);
+  m.entregar({ operacao: r.operacao, conta: r.conta, interrompida: r.interrompida, itens: r.itens }, linhas.join("\n"));
+  if (r.interrompida && /sessão/i.test(r.interrompida)) return SAIDA.SESSAO;
+  return ruins ? SAIDA.PARCIAL : SAIDA.OK;
 }
 
 // ---------------------------------------------------------------------------
@@ -699,7 +895,18 @@ export function cmdRegistro(args) {
   }
   const porOp = new Map();
   for (const l of linhas) {
-    const o = porOp.get(l.operacao) || { operacao: l.operacao, quando: l.quando, acao: l.desfaz ? "desfazer " + l.desfaz : l.acao, etiqueta: l.etiqueta, host: l.host, conta: {} };
+    const o =
+      porOp.get(l.operacao) ||
+      {
+        operacao: l.operacao,
+        quando: l.quando,
+        acao: l.desfaz ? "desfazer " + l.desfaz : l.acao,
+        // Movimentar não tem etiqueta: a coluna diz a fila e a saída.
+        etiqueta: l.acao === "movimentar" ? String(l.fila || "").trim() + " → " + l.saida : l.etiqueta,
+        host: l.host,
+        conta: {},
+      };
+    if (l.criou) o.criou = l.etiqueta;
     o.conta[l.resultado] = (o.conta[l.resultado] || 0) + 1;
     porOp.set(l.operacao, o);
   }

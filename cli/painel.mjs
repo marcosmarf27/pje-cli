@@ -17,7 +17,11 @@
 // 1. LISTA FECHADA por MÉTODO e CAMINHO, conferida no ponto único `requisitar`,
 //    antes da rede. "Só GET" não separaria nada: no mesmo controller,
 //    `movimentar/{instância}/{saída}` é um GET que ANDA o processo, sem desfazer.
-//    Movimentar, criar etiqueta, assinar e o resto do controller NÃO entram.
+//    Desde 29/11/2026 ele ENTRA (pedido do dono), só com a saída CODIFICADA e
+//    aceitável depois de decodificada (`problemaDaSaida`), e as guardas de quem o
+//    chama estão em `movimentar.mjs`. `movimentarIndividual`, assinar, criar etiqueta
+//    pela rota `tags` e o resto do controller NÃO entram (etiqueta nova nasce pelo
+//    `inserir`, como na extensão).
 // 2. TETO DE TEMPO em toda chamada (rota que pendura é pior que rota que falha).
 // 3. `redirect: "manual"`: redirecionamento aqui é o SSO pedindo login, e segui-lo
 //    entregaria a página de login no lugar dos dados.
@@ -54,6 +58,44 @@ const RE_ETIQUETAS_DO_PROCESSO = /^painelUsuario\/processoTags\/listar\/\d{1,18}
 const RE_PROCESSOS_DA_ETIQUETA = /^painelUsuario\/etiquetas\/\d{1,18}\/processos\/$/;
 const RE_HISTORICO = /^painelUsuario\/historicoTarefas\/\d{1,18}$/;
 const RE_FICHA = /^processos\/\d{1,18}$/;
+// MOVIMENTAR (29/11/2026): as saídas de uma tarefa (leitura) e o `movimentar` (GET
+// que ESCREVE, sem desfazer), as mesmas do lote.js e do painel-pje.ts.
+const RE_TRANSICOES = /^painelUsuario\/transicoes\/\d{1,18}$/;
+const RE_MOVIMENTAR = /^painelUsuario\/movimentar\/\d{1,18}\/([^/]+)$/;
+/** O `movimentar` não é leitura: o PJe fecha a tarefa e roda os nós automáticos do fluxo. */
+export const TETO_DO_MOVIMENTAR_MS = 60000;
+
+/**
+ * Por que a saída não pode ir ao PJe, ou `null`. A guarda que mais importa:
+ * - VAZIA: o `finalizarTarefa` troca a saída vazia pela `DEFAULT_TRANSITION` da
+ *   tarefa — o processo andaria por uma saída que ninguém escolheu;
+ * - com BARRA: codificada vira `%2F`, que o Tomcat recusa; crua parte o caminho;
+ * - caractere de controle: nenhuma saída real tem.
+ * NUNCA apara: o nome da saída é chave exata do fluxo.
+ */
+export function problemaDaSaida(saida) {
+  if (typeof saida !== "string" || !saida.trim()) return "a saída está vazia";
+  if (saida.length > 300) return "a saída é longa demais";
+  if (/[/\\]/.test(saida)) return "o nome da saída tem barra, e o PJe não aceita movê-la por aqui: mova pela tela do PJe";
+  for (const c of saida) {
+    const n = c.charCodeAt(0);
+    if (n < 32 || n === 127) return "a saída tem caractere que não é de nome";
+  }
+  return null;
+}
+
+/** A rota de movimentar só passa com a saída CODIFICADA e aceitável depois de decodificada. */
+function movimentarValido(rota) {
+  const m = RE_MOVIMENTAR.exec(rota);
+  if (!m) return false;
+  let saida;
+  try {
+    saida = decodeURIComponent(m[1]);
+  } catch {
+    return false;
+  }
+  return problemaDaSaida(saida) === null && encodeURIComponent(saida) === m[1];
+}
 // A PAUTA DE AUDIÊNCIAS — a ÚNICA rota fora de `pje-legacy/` (mora em
 // `/seam/resource/rest/informacaoAudiencia`), e só nesta forma: as DUAS datas e o
 // órgão julgador. Sem `dataFim` o PJe não devolve nada; sem o órgão, varre a pauta
@@ -63,8 +105,9 @@ const RE_PAUTA = /^informacaoAudiencia\?dataInicio=\d{2}%2F\d{2}%2F\d{4}&dataFim
 /**
  * A lista fechada. Leitura: quem está conectado, as filas e os processos de uma
  * fila, a contagem por etiqueta numa fila, o cadastro de etiquetas, as etiquetas de
- * um processo, os processos de uma etiqueta, as tarefas abertas e a ficha de um
- * processo, e a pauta. Escrita: vincular e desvincular etiqueta. Nada mais.
+ * um processo, os processos de uma etiqueta, as tarefas abertas, as saídas de uma
+ * tarefa e a ficha de um processo, e a pauta. Escrita: vincular e desvincular
+ * etiqueta, e movimentar por uma saída válida. Nada mais.
  */
 export function rotaPermitida(metodo, rota) {
   if (typeof rota !== "string") return false;
@@ -76,7 +119,9 @@ export function rotaPermitida(metodo, rota) {
       RE_PROCESSOS_DA_ETIQUETA.test(rota) ||
       RE_HISTORICO.test(rota) ||
       RE_FICHA.test(rota) ||
-      RE_PAUTA.test(rota)
+      RE_PAUTA.test(rota) ||
+      RE_TRANSICOES.test(rota) ||
+      movimentarValido(rota)
     );
   }
   if (metodo === "POST") {
@@ -382,6 +427,54 @@ export function criarPainel({ urlBase, cookie, userAgent, extras, fetch: f, teto
         out.push({ id: t.id, nome: t.nome });
       }
       return out;
+    },
+
+    /**
+     * O RESUMO de uma fila sem lê-la inteira (a mesma rota, `maxResults` pequeno):
+     * quantos há, se a TAREFA anda em lote (o PJe o calcula só para o 1º item — é da
+     * definição da tarefa) e as instâncias dos primeiros, para ler as saídas.
+     */
+    async resumoDaFila(nome, quantos = 3) {
+      if (typeof nome !== "string" || !nome.trim()) throw new Error("fila inválida");
+      const rota = "painelUsuario/recuperarProcessosTarefaPendenteComCriterios/" + encodeURIComponent(nome) + "/false";
+      const j = await pedir("POST", rota, { page: 0, maxResults: quantos });
+      if (!j || typeof j !== "object" || !Array.isArray(j.entities)) throw new ErroDoPainel("o PJe devolveu os processos da fila num formato inesperado");
+      const e = j.entities[0] || null;
+      return {
+        total: Number.isFinite(Number(j.count)) ? Number(j.count) : 0,
+        podeMovimentarEmLote: e && typeof e.podeMovimentarEmLote === "boolean" ? e.podeMovimentarEmLote : null,
+        instancias: j.entities.map((x) => itemDoPainel(x).idTaskInstance).filter((x) => x !== null),
+      };
+    },
+
+    /** As saídas da tarefa, CRUAS e com o número ("22 - Enviar concluso para despacho"). */
+    async saidasDaTarefa(idTaskInstance) {
+      if (!Number.isSafeInteger(idTaskInstance) || idTaskInstance <= 0) throw new Error("tarefa inválida");
+      const j = await pedir("GET", "painelUsuario/transicoes/" + idTaskInstance);
+      if (!Array.isArray(j)) throw new ErroDoPainel("o PJe devolveu as saídas da tarefa num formato inesperado");
+      const out = [];
+      for (const s of j) if (s && typeof s.nomeSaida === "string" && s.nomeSaida.trim() && !out.includes(s.nomeSaida)) out.push(s.nomeSaida);
+      return out;
+    },
+
+    /**
+     * MOVIMENTA: fecha a tarefa pela saída e segue o fluxo, SEM desfazer. Devolve o
+     * status e o tempo SEM lançar (o sucesso vem 200 VAZIO — igual à sessão morta —, e
+     * 500 quando a tarefa já terminou): quem decide é a RELEITURA. Lança antes da rede
+     * se a saída for recusada. Quem chama NUNCA re-tenta.
+     */
+    async movimentar(idTaskInstance, saida) {
+      if (!Number.isSafeInteger(idTaskInstance) || idTaskInstance <= 0) throw new Error("tarefa inválida");
+      const p = problemaDaSaida(saida);
+      if (p) throw new Error(p);
+      const t0 = Date.now();
+      const { status } = await requisitar(
+        "GET",
+        "painelUsuario/movimentar/" + idTaskInstance + "/" + encodeURIComponent(saida),
+        undefined,
+        Math.max(teto, TETO_DO_MOVIMENTAR_MS)
+      );
+      return { status, ms: Date.now() - t0 };
     },
 
     /** A ficha enxuta do processo, CRUA (classe, órgão, distribuição…): quem mostra escolhe. */

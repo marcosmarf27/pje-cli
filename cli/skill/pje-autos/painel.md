@@ -1,6 +1,8 @@
 # O painel do PJe pelo `pje` — referência
 
-Tudo aqui **só lê** o PJe. A única escrita é `pje aplicar` (ver SKILL.md, seção 8).
+Tudo aqui **só lê** o PJe. Quem grava é `pje aplicar` (pôr e retirar etiqueta,
+SKILL.md, seção 8) e `pje aplicar-sem-desfazer` (movimentar e criar etiqueta,
+seção 8b).
 Com `--json`, o stdout traz só JSON em ASCII.
 
 ## Filas
@@ -122,3 +124,35 @@ O que o `pje aplicar` devolve (`itens[].resultado`):
 | `nao-confirmou` | **o PJe pode ter gravado**: confira com `pje processo <CNJ>` antes de repetir |
 | `falhou` | não foi gravado; o motivo vem junto |
 | `nao-feito` | não chegou a ser tentado (parado com Ctrl+C, ou a sessão/rede caiu) |
+
+## Movimentar (sem desfazer)
+
+```
+pje saidas --fila "<fila>"                 as saídas da tarefa e se a fila anda em lote
+pje movimentar --fila "<fila>" --saida "<saída>" [recortes] --json     a prévia
+pje aplicar-sem-desfazer <id> --json       grava (só com o OK do usuário)
+```
+
+A saída é casada como os nomes de fila (sem acento e caixa) e vai CRUA; saída com
+barra não passa (mova pela tela do PJe). Fila que o PJe não deixa mover em lote é
+recusada. Os recortes do `pje processos` valem (`--com`, `--sem-etiqueta`,
+`--parado-ha`…); `--etiqueta` como origem não (movimentar sai de uma FILA).
+
+| Resultado | Quer dizer |
+|---|---|
+| `movimentado` | a tarefa fechou (conferido); `destino` diz onde o processo está agora |
+| `ja-andou` | saiu da fila desde a prévia: nada enviado |
+| `sem-a-saida` | a tarefa dele não oferece mais essa saída: nada enviado |
+| `nao-confirmou` / `recusado` | **o lote PARA**: confira esse processo no PJe |
+| `nao-feito` | não chegou a ser tentado |
+
+## Criar etiqueta (sem desfazer completo)
+
+```
+pje etiquetar "<nome novo>" <processos> --criar --json    a prévia (mostra as parecidas)
+pje aplicar-sem-desfazer <id> --json                       cria e põe
+```
+
+Se o nome já existe (mesmo com outra caixa ou sem acento), vale a do cadastro, e o
+plano é comum (`pje aplicar`). A etiqueta nova fica no cadastro da unidade mesmo
+depois de `pje desfazer`.

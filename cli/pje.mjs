@@ -40,6 +40,9 @@ import {
   cmdDesetiquetar,
   cmdDesfazer,
   cmdAplicar,
+  cmdAplicarSemDesfazer,
+  cmdSaidas,
+  cmdMovimentar,
   cmdRegistro,
 } from "./comandos-painel.mjs";
 
@@ -98,9 +101,20 @@ ETIQUETAR (prévia primeiro; só  pje aplicar  grava no PJe)
                           1 hora depois), um processo por vez, conferindo.
   pje desfazer <operação> Prévia para tirar o que uma operação PÔS (só o que
                           ainda está em seu nome). Retirar não tem desfazer.
-  pje registro            O que este computador já fez nas etiquetas.
-  O nome da etiqueta é casado com o cadastro (sem acento, sem caixa). Nunca se
-  cria etiqueta nova: nome que não existe é recusado, com as parecidas.
+  pje registro            O que este computador já fez (etiquetas e movimentações).
+  O nome da etiqueta é casado com o cadastro (sem acento, sem caixa). Nome que não
+  existe é recusado, com as parecidas.
+
+SEM DESFAZER (prévia primeiro; só  pje aplicar-sem-desfazer  grava)
+  pje etiquetar "<nova>" ... --criar
+                          Prévia de CRIAR a etiqueta no cadastro da unidade e pô-la
+                          nos processos. Ela fica no cadastro mesmo se desfizer.
+  pje saidas --fila <nome>
+                          As saídas da tarefa da fila e se ela anda em lote.
+  pje movimentar --fila <nome> --saida "<saída>" [recortes]
+                          Prévia de MOVIMENTAR os processos da fila pela saída.
+  pje aplicar-sem-desfazer <plano>
+                          GRAVA um desses planos. O  pje aplicar  os recusa.
 
 OPÇÕES GERAIS
   --lista <arquivo|->     Um CNJ por linha (# vira comentário), uma planilha
@@ -160,10 +174,13 @@ const COMANDOS = {
       uso: "pje processos --fila <nome> | --etiqueta <nome|id> [--com <etq>]... [--qualquer <etq>]... [--sem <etq>]... [--sem-etiqueta] [--busca <txt>] [--classe <txt>] [--assunto <txt>] [--prioridade] [--sigiloso|--nao-sigiloso] [--parado-ha <dias>] [--ordem chegada|movimento|cnj] [--limite <n>] [--json|--cnjs|--csv [arq]]",
     },
     { nome: "pauta", escreve: false, uso: "pje pauta --de DD/MM/AAAA [--ate DD/MM/AAAA] [--json|--csv [arq]]" },
-    { nome: "etiquetar", escreve: false, uso: 'pje etiquetar "<etiqueta>" <cnj>... | --lista <arq|-> | --fila/--etiqueta + recortes [--json]', nota: "prévia: grava um PLANO e devolve o id; mostre ao usuário e espere o OK antes de aplicar" },
+    { nome: "etiquetar", escreve: false, uso: 'pje etiquetar "<etiqueta>" <cnj>... | --lista <arq|-> | --fila/--etiqueta + recortes [--criar] [--json]', nota: "prévia: grava um PLANO e devolve o id; mostre ao usuário e espere o OK antes de aplicar. --criar só se o usuário pediu uma etiqueta NOVA" },
     { nome: "desetiquetar", escreve: false, uso: 'pje desetiquetar "<etiqueta>" ... [--incluir-de-outros] [--json]', nota: "prévia, como etiquetar" },
     { nome: "desfazer", escreve: false, uso: "pje desfazer <operação> [--json]", nota: "prévia para tirar o que a operação pôs" },
-    { nome: "aplicar", escreve: "PJe", uso: "pje aplicar <plano> [--json]", nota: "o ÚNICO que grava no PJe; só com o OK do usuário para aquela prévia" },
+    { nome: "aplicar", escreve: "PJe", uso: "pje aplicar <plano> [--json]", nota: "grava pôr/retirar etiqueta (tem desfazer); só com o OK do usuário para aquela prévia" },
+    { nome: "saidas", escreve: false, uso: "pje saidas --fila <nome> [--json]" },
+    { nome: "movimentar", escreve: false, uso: "pje movimentar --fila <nome> --saida <saída> [recortes] [--json]", nota: "prévia de movimentar (SEM desfazer): só com pedido explícito do usuário" },
+    { nome: "aplicar-sem-desfazer", escreve: "PJe, sem desfazer", uso: "pje aplicar-sem-desfazer <plano> [--json]", nota: "grava movimentar e criar etiqueta; só com o OK explícito do usuário para aquela prévia, sabendo que não volta" },
     { nome: "registro", escreve: false, uso: "pje registro [--operacao <id>] [--json]" },
   ],
 };
@@ -893,6 +910,9 @@ async function principal() {
     case "desetiquetar": return cmdDesetiquetar(args, config);
     case "desfazer": return cmdDesfazer(args, config);
     case "aplicar": return cmdAplicar(args, config);
+    case "aplicar-sem-desfazer": return cmdAplicarSemDesfazer(args, config);
+    case "saidas": return cmdSaidas(args, config);
+    case "movimentar": return cmdMovimentar(args, config);
     case "registro": return cmdRegistro(args);
     case "comandos":
       console.log(args.json ? jsonAscii(COMANDOS) : COMANDOS.comandos.map((c) => c.uso + (c.escreve ? "   [escreve: " + c.escreve + "]" : "")).join("\n"));
