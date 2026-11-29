@@ -225,8 +225,7 @@ O `pje` também funciona sozinho:
 | Onde | Situação |
 |---|---|
 | ✅ **TJCE, 1º grau** | Testado: login, download e análise. |
-| ✅ **Filas, etiquetas, processos, pauta e a prévia do etiquetar** | Testados no TJCE, 1º grau: 127 filas, uma fila de 1.290 processos lida inteira em 3 s, os filtros e a pauta de um mês. |
-| ➖ **Gravar etiqueta (`pje aplicar`)** | Usa as mesmas rotas que a extensão TecJustiça PJe usa no TJCE e passou nos testes contra um PJe simulado; pelo `pje`, ainda não gravou num PJe real. |
+| ✅ **Filas, etiquetas, processos, pauta e etiquetar** | Testados no TJCE, 1º grau: 127 filas, uma fila de 1.290 processos lida inteira em 3 s, os filtros, a pauta de um mês, e pôr, conferir e desfazer uma etiqueta num processo real. |
 | ➖ **Outros tribunais no PJe 1.x** | Deve funcionar (é o mesmo PJe em que roda a extensão TecJustiça PJe), mas ainda não foi validado. Se testar no seu, [conte aqui](https://github.com/marcosmarf27/pje-cli/issues/new?template=tribunal.yml). |
 | ❌ **PJe KZ** (endereço com `pjekz`, como o do TRT2) | Não funciona: não tem as rotas de que o `pje` depende. Ele avisa e para. |
 | ✅ **Windows 10 e 11** · ✅ **WSL (Ubuntu)** · ➖ **macOS** | Com Google Chrome (no Windows, o Edge também serve). O macOS não foi testado. |

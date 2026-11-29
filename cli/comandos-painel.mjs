@@ -21,6 +21,7 @@ import {
   aplicarPlano,
   lerRegistro,
   alvosDoDesfazer,
+  problemaDoPlano,
   VALIDADE_DO_PLANO_MS,
 } from "./etiquetar.mjs";
 
@@ -625,6 +626,10 @@ export function cmdAplicar(args, config) {
     const id = String(args._[0] || "").trim();
     const plano = lerPlano(id);
     if (!plano) throw new ErroDeUso("Não achei o plano " + (id || "(vazio)") + ". Faça a prévia: pje etiquetar / desetiquetar / desfazer");
+    // Conferido ANTES de anunciar: no 1º teste real, a reaplicação imprimia "Pondo a
+    // etiqueta…" e só depois "já foi aplicado" — quem lê a 1ª linha acha que gravou.
+    const problema = problemaDoPlano(plano, painel.ctx);
+    if (problema) throw new ErroDeUso(problema);
     let parar = false;
     const aoCtrlC = () => {
       if (parar) return;
