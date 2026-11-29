@@ -194,10 +194,18 @@ processo-<CNJ>/
      "$P" -r 110 -png -f 11 -l 30 "<pasta do processo>/pecas/<arquivo>.pdf" "<pasta do processo>/paginas/<NNN>"
      ```
 
+     No PowerShell (o do Codex no Windows), o mesmo:
+
+     ```powershell
+     $P = (Get-ChildItem "$env:LOCALAPPDATA\tecjustica-pje\poppler\*\Library\bin\pdftoppm.exe" | Select-Object -First 1).FullName
+     New-Item -ItemType Directory -Force "<pasta do processo>\paginas" | Out-Null
+     & $P -r 110 -png -f 11 -l 30 "<pasta do processo>\pecas\<arquivo>.pdf" "<pasta do processo>\paginas\<NNN>"
+     ```
+
      As imagens saem como `paginas/<NNN>-11.png`, `<NNN>-12.png`… (com zeros
      à esquerda se o PDF tiver 100 páginas ou mais). No WSL ou Linux, é o próprio
-     `pdftoppm`. Em PDF com camada de texto, o `pdftotext -layout` (mesma pasta)
-     dá o texto direto. A pasta `paginas/` não é tocada pelo `pje`.
+     `pdftoppm`. Em PDF com camada de texto, o `pdftotext -layout <arquivo> -`
+     (mesma pasta do `pdftoppm`) dá o texto direto, sem imagem. A pasta `paginas/` não é tocada pelo `pje`.
    - Para resolver de vez:
      - reabra o Claude Code, porque o PATH novo só vale para programas abertos
        depois da instalação;

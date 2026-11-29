@@ -1,5 +1,5 @@
 name: Algo não funcionou
-description: A instalação, o login, o download ou a análise no Claude Code deu erro.
+description: A instalação, o login, o download, as filas e etiquetas ou a análise no Claude Code ou no Codex deu erro.
 body:
   - type: markdown
     attributes:
@@ -13,7 +13,10 @@ body:
         - Instalação
         - Login no PJe
         - Download dos autos
+        - Filas, etiquetas, processos ou pauta
+        - Pôr ou retirar etiqueta
         - Análise no Claude Code
+        - Análise no Codex
         - Outra
     validations:
       required: true
@@ -24,6 +27,7 @@ body:
       options:
         - Windows (PowerShell)
         - Windows (Claude Code / Git Bash)
+        - Windows (Codex)
         - WSL
         - Linux
         - macOS

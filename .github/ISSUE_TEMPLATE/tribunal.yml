@@ -31,6 +31,14 @@ body:
         - O login não funcionou
     validations:
       required: true
+  - type: dropdown
+    id: painel
+    attributes:
+      label: Filas, etiquetas e processos (pje filas, pje processos)
+      options:
+        - Não testei
+        - Funcionaram
+        - Não funcionaram
   - type: textarea
     id: observacoes
     attributes:
